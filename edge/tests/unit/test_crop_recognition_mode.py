@@ -16,8 +16,9 @@ from edge.modules.recognition.recognition_modes import (
     RECOGNITION_MODE_CROP,
     RECOGNITION_MODE_STITCH,
 )
-from edge.modules.recognition.recognition_worker import RecognitionWorker
 from edge.modules.recognition.recognition_stitcher import Cv2FrameStitcher
+from edge.modules.recognition.recognition_worker import RecognitionWorker
+from edge.modules.usb.usb_camera_device import CameraFactory
 from edge.tests.fakes.fake_logger import FakeLogger
 
 
@@ -172,3 +173,35 @@ def testRoiOverlayOffReturnsOriginal() -> None:
     worker = makeWorker(None, drawRoiOverlay=False)
     original = makeFrameBytes()
     assert worker.renderRoiOverlayOnImage(original) == original
+
+
+def testApplyFrameSizeSetsRequestedAndSkipsZero() -> None:
+    """分辨率设置：请求宽高各自下发；0 表示不设置、保持驱动默认档。"""
+
+    class FakeCapture:
+        def __init__(self) -> None:
+            self.calls: list[tuple[int, int]] = []
+
+        ## @brief 记录属性下发
+        #  @param propertyId 属性号
+        #  @param value 请求值
+        #  @return 恒 True
+        def set(self, propertyId: int, value: float) -> bool:
+            self.calls.append((propertyId, int(value)))
+            return True
+
+    class FakeImageLibrary:
+        CAP_PROP_FRAME_WIDTH = 3
+        CAP_PROP_FRAME_HEIGHT = 4
+
+    capture = FakeCapture()
+    device = CameraFactory.createDevice(
+        "1", None, frameWidth=1280, frameHeight=720,
+    )
+    device._applyFrameSize(capture, FakeImageLibrary)
+    assert capture.calls == [(3, 1280), (4, 720)]
+
+    defaultDevice = CameraFactory.createDevice("1", None)
+    capture2 = FakeCapture()
+    defaultDevice._applyFrameSize(capture2, FakeImageLibrary)
+    assert capture2.calls == []

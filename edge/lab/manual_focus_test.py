@@ -45,7 +45,6 @@ from edge.modules.usb.usb_camera_device import (
     CameraFactory,
 )
 
-
 ## 方向键原始键值：Windows 图形库返回高字节扩展码，Linux 用小键值，两套都要认
 _ARROW_KEY_LEFT = frozenset((2424832, 81))
 _ARROW_KEY_RIGHT = frozenset((2555904, 83))
@@ -166,14 +165,39 @@ def _putText(frame, text, fallbackText, org, colorBgr, font):
     return cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
 
 
+def _loadConfigFrameSize():
+    """读现场配置里的采集分辨率，与生产口径一致；缺省或 0 表示用驱动默认档。"""
+    try:
+        from edge.infra.config_manager import IniConfigManager
+        configPath = Path(__file__).resolve().parent.parent / "config" / "config.ini"
+        config = IniConfigManager(str(configPath))
+        return int(config.get("usb", "frame_width", default=0)), int(
+            config.get("usb", "frame_height", default=0),
+        )
+    except Exception:  # noqa: BLE001 配置读不到就按默认档，不挡对焦调试
+        return 0, 0
+
+
 def main():
     parser = argparse.ArgumentParser(description="手动对焦 / 变焦测试")
     parser.add_argument(
         "--device",
-        default="2",
+        default="1",
         help="摄像头地址：Windows 写索引，Linux 写 /dev/videoN",
     )
+    parser.add_argument(
+        "--frame-width", type=int, default=None,
+        help="采集宽度；缺省读 config.ini 的 usb.frame_width，0 = 驱动默认档",
+    )
+    parser.add_argument(
+        "--frame-height", type=int, default=None,
+        help="采集高度；缺省读 config.ini 的 usb.frame_height，0 = 驱动默认档",
+    )
     args = parser.parse_args()
+
+    configWidth, configHeight = _loadConfigFrameSize()
+    frameWidth = args.frame_width if args.frame_width is not None else configWidth
+    frameHeight = args.frame_height if args.frame_height is not None else configHeight
 
     isWindows = sys.platform.startswith("win")
     deviceAddr = args.device
@@ -188,9 +212,17 @@ def main():
     print("=======================")
 
     ## 复用生产设备取真帧并下发对焦 / 变焦；camera 源必须传 None 才走真实抓帧
-    device = CameraFactory.createDevice(deviceAddr, None, frameSource=FRAME_SOURCE_CAMERA)
+    device = CameraFactory.createDevice(
+        deviceAddr, None, frameSource=FRAME_SOURCE_CAMERA,
+        frameWidth=frameWidth, frameHeight=frameHeight,
+    )
     try:
         device.open()
+        sizeText = (
+            f"{frameWidth}x{frameHeight}" if frameWidth > 0 and frameHeight > 0
+            else "驱动默认档"
+        )
+        print(f"采集分辨率请求: {sizeText}（改分辨率后请整表重标 ROI 对照表）")
     except Exception as error:  # noqa: BLE001
         print(f"无法打开摄像头 {deviceAddr}：{error}")
         print("请确认设备号正确、摄像头已接入且未被其他程序占用后重试")

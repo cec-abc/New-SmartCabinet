@@ -165,6 +165,10 @@ CROP_RECT_KEY_PREFIX: str = "crop_cam"
 DEDUP_STRATEGY_KEY: str = "dedup_strategy"
 ## @brief 调试存图叠加绘制 ROI 框的开关键；true=存图带矩形框与货位标识
 DRAW_ROI_OVERLAY_KEY: str = "draw_roi_overlay"
+## @brief 采集分辨率宽度配置键；0 或缺省 = 相机驱动默认档
+FRAME_WIDTH_KEY: str = "frame_width"
+## @brief 采集分辨率高度配置键；0 或缺省 = 相机驱动默认档
+FRAME_HEIGHT_KEY: str = "frame_height"
 
 ## @brief 识别查表配置：识别改走 ROI 对照表文件，装配时固定传空字典
 EMPTY_ROI_CONFIG: RoiConfig = {}
@@ -868,14 +872,20 @@ def defaultStamp() -> str:
 ## @brief 按相机索引顺序创建设备列表（只走真实相机取帧）
 #  @param cameraIndices 相机索引列表
 #  @param logger 可选日志器，设备层用它记对焦下发说明
+#  @param frameWidth 请求的采集宽度；0 表示用相机驱动默认档
+#  @param frameHeight 请求的采集高度；0 表示用相机驱动默认档
 #  @return 设备列表
 def buildCameraDevices(cameraIndices: list[int],
-                       logger: ILogger | None = None) -> list[ICameraDevice]:
+                       logger: ILogger | None = None,
+                       frameWidth: int = 0,
+                       frameHeight: int = 0) -> list[ICameraDevice]:
     return [
         CameraFactory.createDevice(
             str(index), None,
             logger=logger,
             frameSource=FRAME_SOURCE_CAMERA,
+            frameWidth=frameWidth,
+            frameHeight=frameHeight,
         )
         for index in cameraIndices
     ]
@@ -1444,8 +1454,12 @@ def parseCropRects(config: IConfig) -> dict[int, tuple[float, float, float, floa
 
 def buildRecognitionInputs(config: IConfig, layout: CaptureLayout,
                            infra: Infrastructure) -> RecognitionInputs:
+    ## 采集分辨率：0 或缺省用相机驱动默认档；改值后必须整表重标 ROI 对照表
+    frameWidth = int(config.get("usb", FRAME_WIDTH_KEY, default=0))
+    frameHeight = int(config.get("usb", FRAME_HEIGHT_KEY, default=0))
     cameraDevices = buildCameraDevices(
         layout.cameraIndices, infra.logManager,
+        frameWidth=frameWidth, frameHeight=frameHeight,
     )
     cameraStatus = CameraStatusHandle()
     captureTrigger = CaptureTrigger()

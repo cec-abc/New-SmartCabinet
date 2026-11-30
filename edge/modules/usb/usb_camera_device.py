@@ -107,7 +107,9 @@ class CameraDevice(ICameraDevice, ICameraFocus):
                  logger: ILogger | None = None,
                  focusPropertySetter: FocusPropertySetter | None = None,
                  reachabilityProbe: ReachabilityProbe | None = None,
-                 frameSource: str = FRAME_SOURCE_CAMERA) -> None:
+                 frameSource: str = FRAME_SOURCE_CAMERA,
+                 frameWidth: int = 0,
+                 frameHeight: int = 0) -> None:
         ## @brief 设备地址
         self._deviceAddr: str = deviceAddr
         ## @brief 后端标识
@@ -122,6 +124,10 @@ class CameraDevice(ICameraDevice, ICameraFocus):
         self._reachabilityProbe: ReachabilityProbe | None = reachabilityProbe
         ## @brief 帧来源
         self._frameSource: str = frameSource
+        ## @brief 请求的采集宽度；0 表示不设置、用相机驱动默认档
+        self._frameWidth: int = frameWidth
+        ## @brief 请求的采集高度；0 表示不设置、用相机驱动默认档
+        self._frameHeight: int = frameHeight
         ## @brief 真实采集句柄
         self._capture: Any | None = None
         ## @brief 是否已打开
@@ -177,6 +183,7 @@ class CameraDevice(ICameraDevice, ICameraFocus):
             if not capture.isOpened():
                 capture.release()
                 raise EdgeError(ErrorCode.CAPTURE, f"摄像头打开失败: {self._deviceAddr}")
+            self._applyFrameSize(capture, imageLibrary)
             self.releaseDeviceCapture()
             self._capture = capture
             return
@@ -192,8 +199,21 @@ class CameraDevice(ICameraDevice, ICameraFocus):
         if not capture.isOpened():
             capture.release()
             raise EdgeError(ErrorCode.CAPTURE, f"摄像头打开失败: {self._deviceAddr}")
+        self._applyFrameSize(capture, imageLibrary)
         self.releaseDeviceCapture()
         self._capture = capture
+
+    ## @brief 按构造注入的分辨率设置采集档位；0 表示不设置、保持相机驱动默认档
+    #  @param capture 已打开的真实采集句柄
+    #  @param imageLibrary 图像处理库模块（提供 CAP_PROP 常量）
+    #  @return 无
+    #  @note 设置值只是"请求"，驱动会取最接近的原生档位（如请求 2560x1440 实得 2592x1944）；
+    #        改分辨率后拼接全景与 ROI 坐标基准随之变化，必须整表重标 ROI 对照表
+    def _applyFrameSize(self, capture: Any, imageLibrary: Any) -> None:
+        if self._frameWidth > 0:
+            capture.set(imageLibrary.CAP_PROP_FRAME_WIDTH, self._frameWidth)
+        if self._frameHeight > 0:
+            capture.set(imageLibrary.CAP_PROP_FRAME_HEIGHT, self._frameHeight)
 
     ## @brief 读取一帧；固定抓真实相机帧并编码为 JPEG
     #  @return JPEG 图像字节
@@ -434,11 +454,13 @@ class CameraFactory:
                     logger: ILogger | None = None,
                     focusPropertySetter: FocusPropertySetter | None = None,
                     reachabilityProbe: ReachabilityProbe | None = None,
-                    frameSource: str = FRAME_SOURCE_CAMERA) -> CameraDevice:
+                    frameSource: str = FRAME_SOURCE_CAMERA,
+                    frameWidth: int = 0,
+                    frameHeight: int = 0) -> CameraDevice:
         ## 纯数字视为 Windows 索引，其余视为 Linux 固定路径
         isIndex = bool(deviceAddr) and all(char in INDEX_CHARS for char in deviceAddr)
         backend = BACKEND_DSHOW if isIndex else BACKEND_V4L2
         return CameraDevice(
             deviceAddr, backend, frameReader, logger, focusPropertySetter,
-            reachabilityProbe, frameSource,
+            reachabilityProbe, frameSource, frameWidth, frameHeight,
         )

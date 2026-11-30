@@ -4,7 +4,6 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 
-from edge.exceptions import EdgeError, ErrorCode
 from edge.infra.roi_binding_loader import (
     DEFAULT_CONFIDENCE,
     DETECTION_BOX_FIELD,
