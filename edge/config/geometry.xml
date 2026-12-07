@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 环几何布局：坐标基准为单路相机原图像素，referenceWidth/Height 为基准画布尺寸。 -->
+<!-- 位置 id 为 layer-position（去 A-），每个 position 恰 5 个环、index 1~5 唯一。 -->
+<!-- 以下 ROI 与圆心/半径为样例初值，现场按实际全景尺寸重标后更新。 -->
+<ringLayout version="1.0" referenceWidth="640" referenceHeight="480">
+  <camera workerId="1" cameraIndex="1">
+    <position id="01-01">
+      <roi x1="40" y1="40" x2="200" y2="200"/>
+      <rings>
+        <ring index="1" cx="80" cy="80" radius="18"/>
+        <ring index="2" cx="130" cy="80" radius="18"/>
+        <ring index="3" cx="80" cy="130" radius="18"/>
+        <ring index="4" cx="130" cy="130" radius="18"/>
+        <ring index="5" cx="105" cy="105" radius="24"/>
+      </rings>
+    </position>
+    <position id="01-02">
+      <roi x1="240" y1="40" x2="400" y2="200"/>
+      <rings>
+        <ring index="1" cx="280" cy="80" radius="18"/>
+        <ring index="2" cx="330" cy="80" radius="18"/>
+        <ring index="3" cx="280" cy="130" radius="18"/>
+        <ring index="4" cx="330" cy="130" radius="18"/>
+        <ring index="5" cx="305" cy="105" radius="24"/>
+      </rings>
+    </position>
+    <position id="01-03">
+      <roi x1="40" y1="280" x2="200" y2="440"/>
+      <rings>
+        <ring index="1" cx="80" cy="320" radius="18"/>
+        <ring index="2" cx="130" cy="320" radius="18"/>
+        <ring index="3" cx="80" cy="370" radius="18"/>
+        <ring index="4" cx="130" cy="370" radius="18"/>
+        <ring index="5" cx="105" cy="345" radius="24"/>
+      </rings>
+    </position>
+    <position id="01-04">
+      <roi x1="240" y1="280" x2="400" y2="440"/>
+      <rings>
+        <ring index="1" cx="280" cy="320" radius="18"/>
+        <ring index="2" cx="330" cy="320" radius="18"/>
+        <ring index="3" cx="280" cy="370" radius="18"/>
+        <ring index="4" cx="330" cy="370" radius="18"/>
+        <ring index="5" cx="305" cy="345" radius="24"/>
+      </rings>
+    </position>
+    <position id="01-05">
+      <roi x1="440" y1="160" x2="600" y2="320"/>
+      <rings>
+        <ring index="1" cx="480" cy="200" radius="18"/>
+        <ring index="2" cx="530" cy="200" radius="18"/>
+        <ring index="3" cx="480" cy="250" radius="18"/>
+        <ring index="4" cx="530" cy="250" radius="18"/>
+        <ring index="5" cx="505" cy="225" radius="24"/>
+      </rings>
+    </position>
+  </camera>
+</ringLayout>

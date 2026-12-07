@@ -3,8 +3,9 @@
 > L4 运行态资产。本文件只记录**当前状态与证据**；阶段定义与验收项以 L1
 > `edge/docs/spec/整体重构方案.txt` §5 与 `.codebuddy/skills/edge-refactor/references/stage-catalog.md` 为准。
 > 路径一律以工作区根为基准（`CODEBUDDY.md` §0）；`stages/<id>/` = `edge/docs/refactor/stages/<id>/`。
-> 生成日期：2026-11-10（流程配置期）。**共 12 个阶段**：原 9 个实施阶段（`0`/`a`/`b`/`c1`/`c2`/`c3`/`c4`/`c5`/`d`）均已 `done`；
+> 生成日期：2026-11-10（流程配置期）。**共 15 个阶段**：原 9 个实施阶段（`0`/`a`/`b`/`c1`/`c2`/`c3`/`c4`/`c5`/`d`）均已 `done`；
 > 2026-11-14 用户批准新增 `c4plus` / `c5plus` / `dplus` 三个实施阶段，当前状态 `in_progress`（**待用户确认**，最终 review 结论只由用户本人签字）。
+> 2026-12-07 用户批准新增 `e1` / `e2` / `e3` 三个色环识别改造阶段，独立推进、不依赖 `dplus` 签字；状态初始 `pending`，按门禁推进。
 > 配置期禁止写 `edge/` 下任何 `.py`；状态推进必须用户确认（规则 04）。
 
 ## 1. 状态定义
@@ -24,7 +25,7 @@
 **收尾状态：`done`**（阶段 0 记录：2026-11-10 执行 `/stage-done 0` 并经用户本人确认；最终 review 结论按用户口述原文录入 `HANDOFF-0.md` §9，注明「用户口述 2026-11-10」且不视为代签）。
 **阶段 a 收尾状态：`done`**（2026-11-10 用户本人本条确认「阶段 a 验收通过，同意收尾」并同时确认状态推进 `a → done`；最终 review 结论按用户口述原文录入 `edge/docs/refactor/HANDOFF-a.md` §9，注明「用户口述 2026-11-10」且不视为代签；沉淀、git 提交与 annotated tag `stage-a-done` 均按用户指令完成）。
 
-## 2. 阶段总表（共 12 个阶段）
+## 2. 阶段总表（共 15 个阶段）
 
 | 阶段 | 交付范围 | 状态 | 验收项编号 | 必交物 | 证据 | 最后更新 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -40,6 +41,9 @@
 | `c4plus` | `modules/usb/**` + `interfaces/i_camera_focus.py` + `interfaces/i_frame_sink.py` + `tests/fakes/fake_camera_focus.py` + `tests/fakes/fake_frame_sink.py`（循环化流式采集、对焦能力、帧回调契约） | `in_progress`（待用户确认） | `spec-digest` §7-1、§7-2（与 c5plus/dplus 合并验收，编号见 `stages/dplus/spec-digest.md` §7） | `stages/dplus/test-report.md` | 必交物 `edge/docs/refactor/stages/dplus/test-report.md` 六节齐备（① 验收项→用例对照表 / ② Fake 清单 / ③ 用例表含真实上位机进程取证与第三轮 30 条 / ④ 可复现命令与环境 / ⑤ 汇总 / ⑥ 未覆盖项及原因）；`edge/docs/refactor/stages/dplus/spec-digest.md` 九节齐备，§8 修订节优先级最高。工具链（2026-11-14 **第三轮修复后**末次全量实跑）：pytest **162 passed / 0 failed / 0 skipped / 1 warning**（38.36 s）、ruff **0 告警**（上一轮口径，本轮未复跑）、mypy **0 错误**（上一轮 79 个源文件口径，本轮未复跑）；新增一致性用例 13 条全通过（6.13 s）；真实上位机进程联调 **6/6 取证点**；上位机自带 `test_edge.exe` **36 passed / 0 failed**；覆盖率「不可测」（环境无 pytest-cov），如实保留。接口签名对齐断言 31 → **35** 对、接口文件数 8 → **10**、Fake 文件数 8 → **10**（`test_stage_a_contract_alignment.py:261,265-266`）。**第三轮修复**：相机状态判定改为「从未成功打开一律 `offline`」（`usb_controller.py:307-319`），安全闸门不再误放行。**用户本人 review 签字未取得**，最终 review 结论留空；`edge/docs/refactor/stages/dplus/handoff.md` §9 待签。 | 2026-11-14 |
 | `c5plus` | `modules/recognition/**` + `infra/roi_binding_loader.py` + `config/roi_binding.csv`（CSV 对照表装载、ROI 裁剪拼接、流式识别、幂等应答） | `in_progress`（待用户确认） | `spec-digest` §7-1、§7-3（与 c4plus/dplus 合并验收） | `stages/dplus/test-report.md` | 同上必交物与工具链数字（pytest **162 passed** / ruff 0 告警 / mypy 0 错误）。ROI 对照表 12 列表头（含 `worker_id`，四角点 `rect_x1/rect_y1/rect_x2/rect_y2`）；`items[]` 恰好 4 键由 `testAckItemMustCarryExactlyFourKeys` 等新用例举证。**第三轮修复 4 项**：缺 `roiId` 显式判错（`recognition_utils.py:91-96,123-133`）、配置兜底链路明确不可用（`recognition_worker.py:170-172`）、onnxruntime 分支补同类别 NMS 且阈值构造注入（`recognition_yolo_engine.py:320-329,375-391`）、识别背压有丢弃计数与抽样日志（`recognition_controller.py:98-101,154-159,204-218`）。**已知限制如实登记**：模型权重 `./models/yolo.pt` 未部署、线上只给「未命中」不伪造命中；ROI 样例按 640×480 铺满四象限，上板须按实际全景尺寸重标；onnxruntime 未与 ultralytics 等价标定，默认固定 ultralytics；`edge/tests/unit/test_stage_c5_recognition.py` 3 处断言改写 + 第三轮追加 2 条用例属**白名单越界、待用户追认**（B1 / B2）。**用户本人 review 签字未取得**。 | 2026-11-14 |
 | `dplus` | `control/**` + `app_init.py` + `main.py` + `config/config.ini` + `tests/integration/**` + `tests/contract/**` + `tests/unit/test_stage_a_contract_alignment.py`（4 个生产断点修复、应答排空、正式配置、端到端联调、第三轮业务闭环二次校验） | `in_progress`（待用户确认） | `spec-digest` §7-1、§7-3、§7-4、§7-5、§7-6（与 c4plus/c5plus 合并验收；补充编号 D-1 ~ D-9 见 `stages/dplus/test-report.md` ①） | `stages/dplus/test-report.md` | 同上必交物与工具链数字（pytest **162 passed** / ruff 0 告警 / mypy 0 错误）。4 个生产断点已修：`recognize_req` 路由（`app_init.py:381-382,373-375`）、应答排空（`edge_dispatch_thread.py:18-37` + `edge_control.py:191-212`）、断链自愈（`edge_control.py:465-469` 链路探针；`tcp_control_layer.py:149-154` 未转发上游，越界未改、最小 diff 待批准）、周期帧改 `periodic`（`app_init.py:353-366,76,597`）。幂等（§7-4）、周期帧 3 秒一帧 + 8 路 `camera_status`（§7-5）、重复请求只扫描一次（§7-6）均有对应用例通过。**第三轮修复 5 项**：未装载 ROI 对照表 → 启动即 Fail-Fast（`app_init.py:397-410,696`）、对照表 `worker_id` 超限 → 装配期报错（`app_init.py:382-389,699`）、新增配置键 `[recognition] inference_backend` / `nms_iou_threshold`（`config.ini:26-27`）、降级出帧 / ROI 越界逐行降级 / 识别异常也有应答三处降级**已复核有效**（`recognition_worker.py:108-119,132-137,147-160`）、两张图交付（`edge_class_diagram.html` 53 节点 / 18 关系；`edge_recognition_flow.html` 图 2 30 节点 / 35 连线、图 3 17 节点 / 17 连线；自检脚本 `verify_diagram_screenshot.py`）。**待用户批准**：A1 `ICameraFocus`、A2 `IFrameSink`、A3 `edge/config/`、A4 L1 逐文件职责表扩容 3 项、**A5 第三轮新增公开方法**、**A6 第三轮新增文件**；B1 / **B2** 白名单追认。**用户本人 review 签字未取得**。 | 2026-11-14 |
+| `e1` | `infra/` 三个 loader + `config/` 三份 XML + `modules/tcp/` 映射同步 | `in_progress`（实现与自测完成，待用户 review 签字） | `e1-1`~`e1-3`（见 `stages/e1/test-report.md` ①） | `stages/e1/test-report.md`（三阶段共用） | 三 loader + 三 XML Fail-Fast 校验；`mapping_sync_req/ack` 幂等落盘与回执已接入装配；位置 `01-xx` 去 `A-`。本阶段 44 passed / 0 failed；全量 362 passed / 23 skipped。L1 零改动。**用户本人 review 签字未取得**。 | 2026-12-07 |
+| `e2` | `modules/recognition/` 色环引擎 + 判定纯函数 + `app_init.py` 算法切换 | `in_progress`（实现与自测完成，待用户 review 签字） | `e2-1`~`e2-2`（见 `stages/e1/test-report.md` ①） | `stages/e1/test-report.md`（三阶段共用） | `ColorRingEngine` 强类型对接 e1 loader、真值表 11 例全绿、合成图引擎 6 例全绿；`algorithm=colorRing/yolo` 双向可切，YOLO 原样保留。全量 362 passed / 23 skipped。**用户本人 review 签字未取得**。 | 2026-12-07 |
+| `e3` | `tools/config_manage/` 标定软件 + 性能口径 + 端到端联调 | `in_progress`（实现与自测完成，待用户 review 签字） | `e3-1`（见 `stages/e1/test-report.md` ①） | `stages/e1/test-report.md`（三阶段共用） | 标定软件 8 路取帧/ROI 框选/5 色环点选/HSV 维护/XML 导出自检（`verifyWithProductionLoaders` 实调 loader）；纯函数 7 例通过。真机 HSV 标定、GUI 实跑、上位机联调与 p95<1s 埋点待现场取证（见报告 ⑥）。**用户本人 review 签字未取得**。 | 2026-12-07 |
 
 > 说明：`0 / a` 在工作区已有实现与契约测试，但**已有文件不等于已验收**。
 > 2026-11-10 判定 27 个 `.py` 为「符合新契约的骨架（非旧代码）」，故 0/a 目标是

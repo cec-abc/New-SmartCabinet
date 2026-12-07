@@ -21,7 +21,7 @@
 把 `dual_crop_stitch/` 的平铺实现，按 2026-11-09 定稿的**方案 A**重构为 `edge/` 分层工程：
 `main → app_init → control → modules/*/门面 → base/interfaces/platform/infra`。
 Windows 先跑通，麒麟 Linux / RK3588 留骨架接口（`NotImplementedError` + TODO）上板再补；源码 + venv，不打包。
-重构按固定实施阶段 `0 → a → b → c1 → c2 → c3 → c4 → c5 → d → c4plus → c5plus → dplus` 逐步递进，一阶段一验收。
+重构按固定实施阶段 `0 → a → b → c1 → c2 → c3 → c4 → c5 → d → c4plus → c5plus → dplus → e1 → e2 → e3` 逐步递进，一阶段一验收。
 
 ## 2. 权威优先级（从高到低）
 
@@ -87,8 +87,9 @@ Windows 先跑通，麒麟 Linux / RK3588 留骨架接口（`NotImplementedError
 
 ## 4. 阶段清单
 
-**共 12 个阶段**：`0 / a / b / c1 / c2 / c3 / c4 / c5 / d / c4plus / c5plus / dplus`，顺序固定，不跳阶、不合并、不另起平行目录。
-（`c4plus / c5plus / dplus` 为 2026-11-14 用户批准新增的三个实施阶段，共用 `edge/docs/refactor/stages/dplus/spec-digest.md` 作为签名契约与事实基线，**§8 修订节优先级最高**。）
+**共 15 个阶段**：`0 / a / b / c1 / c2 / c3 / c4 / c5 / d / c4plus / c5plus / dplus / e1 / e2 / e3`，顺序固定，不跳阶、不合并、不另起平行目录。
+（`c4plus / c5plus / dplus` 为 2026-11-14 用户批准新增的三个实施阶段，共用 `edge/docs/refactor/stages/dplus/spec-digest.md` 作为签名契约与事实基线，**§8 修订节优先级最高**。
+`e1 / e2 / e3` 为 2026-12-07 用户批准新增的色环识别改造三阶段：e1 数据层与映射同步、e2 识别引擎、e3 标定软件与端到端验收；三阶段独立推进，不依赖 `dplus` 签字。）
 
 | 阶段 | 交付范围 | 一句话验收 |
 | --- | --- | --- |
@@ -104,6 +105,9 @@ Windows 先跑通，麒麟 Linux / RK3588 留骨架接口（`NotImplementedError
 | `c4plus` | `modules/usb/` + `interfaces/i_camera_focus.py` + `interfaces/i_frame_sink.py` | 循环化流式采集、独立对焦契约、帧回调契约 |
 | `c5plus` | `modules/recognition/` + `infra/roi_binding_loader.py` + `config/roi_binding.csv` | CSV 对照表装载（12 列含 `worker_id`）、四角点裁剪拼接、流式识别 |
 | `dplus` | `control/` + `app_init.py` + `main.py` + `config/config.ini` + `tests/integration/` | 4 个生产断点修复、应答排空、`periodic` 周期帧 8 路状态、端到端联调 |
+| `e1` | `infra/` 三个 loader + `config/` 三份 XML + `modules/tcp/` 映射同步 | 配置 Fail-Fast、位置去 `A-`、重发幂等 |
+| `e2` | `modules/recognition/` 色环引擎 + `app_init.py` 切换 + `config/config.ini` 新键 | 真值表全组合单测、yolo/colorRing 双向可切 |
+| `e3` | `tools/config_manage/` 标定软件 + 性能埋点 + 端到端联调 | 标定产物可被生产加载、p95 < 1s 举证 |
 
 0/a 的现有 27 个 `.py` 判定为**符合新契约的骨架（非旧代码）**，故目标是
 「先把已有代码看懂、按契约审一遍、补上能说清楚的单测」，**不盲目重写、不以已有实现直接补验收**；

@@ -71,6 +71,8 @@ roi_id,worker_id,drawer_id,position,tool_id,required_type,marker_id,confidence,r
 | `recognition.aggregation_timeout_sec` | 一次全柜扫描的聚合等待上限，超时按降级出帧 |
 | `recognition.inference_backend` | 推理后端，`ultralytics` / `onnxruntime` / `rknn`，默认 `ultralytics` |
 | `recognition.nms_iou_threshold` | 同类别非极大值抑制的重叠阈值，默认 0.45 |
+| `recognition.algorithm` | 识别算法，`colorRing`=色环识别（默认）/ `yolo`=原 YOLO 链路 |
+| `recognition.color_ring_config_dir` | 色环三表配置目录，默认 `./config`，含 color_palette.xml / geometry.xml / mapping.xml |
 
 ## 四、启动期校验口径
 

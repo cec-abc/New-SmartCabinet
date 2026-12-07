@@ -55,7 +55,7 @@
 
 ## 1. 序列与依赖
 
-**共 12 个阶段**：`0 → a → b → c1 → c2 → c3 → c4 → c5 → d → c4plus → c5plus → dplus`。
+**共 15 个阶段**：`0 → a → b → c1 → c2 → c3 → c4 → c5 → d → c4plus → c5plus → dplus → e1 → e2 → e3`。
 
 > 2026-11-14 更新：用户明确解除配置期禁令，批准新增 `c4plus` / `c5plus` / `dplus` 三个实施阶段（`stages/dplus/spec-digest.md` 抬头）。
 > 三阶段共用同一份签名契约与事实基线 `edge/docs/refactor/stages/dplus/spec-digest.md`，**§8 修订节优先级最高**（与 §2/§3 冲突时以 §8 为准）。
@@ -171,6 +171,16 @@
 - **验收项**：`stages/dplus/spec-digest.md` §7-1、§7-3、§7-4（幂等）、§7-5（周期帧 3 秒一帧 + 8 路状态）、§7-6（重复请求不重复扫描）；协议形状细则见同文件 **§8.3**。
 - **适用裁决**：**D-01 / D-02 / D-03 全部复核**，另适用 D-04 ~ D-11（见 `decisions.md`）；**第三轮追加 D-12 ~ D-16**。
 - **禁止**：把阶段状态自行推进到 `done`；代用户签署 review 结论；越界改 `edge/modules/tcp/` 既有文件（`onLinkDown` 转发上游一事以最小 diff 提交批准）；静默修改既有测试断言（`test_stage_a_contract_alignment.py` 的同步除外，且已登记待追认）。
+
+### 阶段 e1/e2/e3 — 色环识别改造（2026-12-07 用户批准新增，独立推进）
+
+- **依赖**：三阶段共用 `stages/e1/spec-digest.md` 为签名契约与事实基线；独立推进，不依赖 `dplus` 签字。
+- **e1 交付**：`edge/infra/{color_palette_loader,ring_geometry_loader,mapping_loader}.py`、`edge/config/{color_palette,geometry,mapping}.xml`、`edge/modules/tcp/` 映射同步（`mapping_sync_req/ack`）。
+- **e2 交付**：`edge/modules/recognition/{color_ring_decision,color_ring_engine}.py`、`edge/app_init.py` 算法切换、`edge/config/config.ini` 新键。
+- **e3 交付**：`edge/tools/config_manage/` 标定软件、性能口径、端到端联调。
+- **验收项**：`e1-1`~`e1-3`、`e2-1`~`e2-2`、`e3-1`，逐条见 `stages/e1/test-report.md` ①；本阶段 44 passed、全量 362 passed / 23 skipped。
+- **适用裁决**：D-04 / D-05 仅色环模式修订、D-06 线上 snake_case、D-21 新裁决（XML 三表 + 去 A- + mapping_sync 幂等）；D-19 数值先 `math.isfinite`。
+- **禁止**：把 `A-` 前缀带进色环 XML；色环模式用拼接全景坐标；改旧 CSV 与 YOLO 休眠链路；用 `seq` / EventCache 做映射同步幂等；代用户签署 review 结论或推进 `done`。
 
 ## 3. 每阶段通用门禁
 

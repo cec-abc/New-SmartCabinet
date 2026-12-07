@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 色环调色板：HSV 判定区间 + 打印用 RGB；色相 hRange 0-179（OpenCV 约定）。 -->
+<!-- 各 hsv 区间为合理初值，现场标定后更新；打印 RGB 为对应色的显示参考值。 -->
+<!-- id 0~9 为可识别色，id 10 为保留空位色（无 hsv / printRgb 子节点）。 -->
+<colorPalette version="1.0" colorSpace="HSV" hRange="0-179">
+  <color id="0" name="红">
+    <hsv hMin="0" hMax="10" sMin="100" sMax="255" vMin="80" vMax="255"/>
+    <printRgb r="255" g="0" b="0"/>
+  </color>
+  <color id="1" name="橙">
+    <hsv hMin="11" hMax="25" sMin="100" sMax="255" vMin="80" vMax="255"/>
+    <printRgb r="255" g="165" b="0"/>
+  </color>
+  <color id="2" name="黄">
+    <hsv hMin="26" hMax="35" sMin="100" sMax="255" vMin="80" vMax="255"/>
+    <printRgb r="255" g="255" b="0"/>
+  </color>
+  <color id="3" name="绿">
+    <hsv hMin="36" hMax="85" sMin="80" sMax="255" vMin="60" vMax="255"/>
+    <printRgb r="0" g="255" b="0"/>
+  </color>
+  <color id="4" name="青">
+    <hsv hMin="86" hMax="100" sMin="80" sMax="255" vMin="60" vMax="255"/>
+    <printRgb r="0" g="255" b="255"/>
+  </color>
+  <color id="5" name="蓝">
+    <hsv hMin="101" hMax="125" sMin="80" sMax="255" vMin="60" vMax="255"/>
+    <printRgb r="0" g="0" b="255"/>
+  </color>
+  <color id="6" name="紫">
+    <hsv hMin="126" hMax="155" sMin="80" sMax="255" vMin="60" vMax="255"/>
+    <printRgb r="128" g="0" b="128"/>
+  </color>
+  <color id="7" name="黑">
+    <hsv hMin="0" hMax="179" sMin="0" sMax="60" vMin="0" vMax="60"/>
+    <printRgb r="0" g="0" b="0"/>
+  </color>
+  <color id="8" name="白">
+    <hsv hMin="0" hMax="179" sMin="0" sMax="60" vMin="200" vMax="255"/>
+    <printRgb r="255" g="255" b="255"/>
+  </color>
+  <color id="9" name="灰">
+    <hsv hMin="0" hMax="179" sMin="0" sMax="60" vMin="61" vMax="199"/>
+    <printRgb r="128" g="128" b="128"/>
+  </color>
+  <color id="10" name="空位" reserved="true"/>
+</colorPalette>

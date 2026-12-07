@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 色号映射表：position 为 layer-position（去 A-），与数据库/上位机对齐。 -->
+<!-- colorCodes 为 5 个 0~9 的色号，与环几何的 5 个环一一对应。 -->
+<mappingTable version="1">
+  <item position="01-01" toolId="C01-T0007" colorCodes="0,1,0,0,5"/>
+  <item position="01-02" toolId="C01-T0008" colorCodes="2,3,4,0,1"/>
+  <item position="01-03" toolId="C01-T0009" colorCodes="5,0,6,0,2"/>
+  <item position="01-04" toolId="C01-T0010" colorCodes="7,8,0,9,1"/>
+  <item position="01-05" toolId="C01-T0011" colorCodes="3,4,5,6,7"/>
+</mappingTable>

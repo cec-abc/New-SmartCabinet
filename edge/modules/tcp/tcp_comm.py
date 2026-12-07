@@ -11,10 +11,11 @@ from edge.interfaces.i_socket import ISocket
 ## @brief TCP 底层通信封装：组帧、切帧、收发与出网守卫
 ## @author 袁燕
 
-## @brief 上位机能识别的上行帧型全集；本软件只发 periodic 与 recognize_ack
+## @brief 上位机能识别的上行帧型全集：周期帧、识别应答与关系表同步应答
 ## @note 出网字节只从这里出去，所以在出网口设闸，防止未知帧型污染上位机丢弃计数。
+##       mapping_sync_ack 回应上位机 mapping_sync_req，字段按 CommTypes.h 的 snake_case。
 HOST_RECOGNIZED_FRAME_TYPES: frozenset[str] = frozenset(
-    {"periodic", "recognize_ack"},
+    {"periodic", "recognize_ack", "mapping_sync_ack"},
 )
 ## @brief 链路就绪状态取值；心跳线程与门面共用，避免各处写死同一个字符串
 LINK_UP: str = "UP"

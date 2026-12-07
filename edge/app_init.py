@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import atexit
 import math
+import os
+import re
 import shutil
 import sys
+import xml.etree.ElementTree as ElementTree
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
@@ -46,6 +49,7 @@ from edge.interfaces.i_logger import ILogger
 from edge.interfaces.i_recognition_engine import DetectionItem, IRecognitionEngine
 from edge.interfaces.i_sinks import DecodedSignal, ICaptureSink
 from edge.interfaces.i_socket import ISocket
+from edge.modules.recognition.color_ring_engine import ColorRingEngine
 from edge.modules.recognition.recognition_controller import RecognitionController
 from edge.modules.recognition.recognition_modes import (
     DEDUP_STRATEGIES,
@@ -171,6 +175,40 @@ FRAME_WIDTH_KEY: str = "frame_width"
 FRAME_HEIGHT_KEY: str = "frame_height"
 ## @brief 视频编码配置键：MJPG/YUY2；空串 = 相机驱动默认档
 FRAME_FOURCC_KEY: str = "frame_fourcc"
+## @brief 识别算法配置键：yolo=原 YOLO 链路；colorRing=色环识别
+ALGORITHM_KEY: str = "algorithm"
+## @brief 色环三表配置目录配置键
+COLOR_RING_CONFIG_DIR_KEY: str = "color_ring_config_dir"
+## @brief 色环识别算法取值
+ALGORITHM_COLOR_RING: str = "colorRing"
+## @brief 原 YOLO 识别算法取值
+ALGORITHM_YOLO: str = "yolo"
+## @brief 色环三表配置目录缺省值
+DEFAULT_COLOR_RING_CONFIG_DIR: str = "./config"
+## @brief 映射同步请求帧型（协议原文）
+MAPPING_SYNC_REQ_TYPE: str = "mapping_sync_req"
+## @brief 映射同步回执帧型（协议原文）
+MAPPING_SYNC_ACK_TYPE: str = "mapping_sync_ack"
+## @brief 映射表文件路径；相对工作区根，由 resolveConfigPath 解析
+MAPPING_TABLE_PATH: str = "./config/mapping.xml"
+## @brief 映射表 schema 版本属性值，与三表装载口径一致
+MAPPING_TABLE_SCHEMA_VERSION: str = "1"
+## @brief 映射货位号正则：layer-position 两位-两位，如 01-05
+MAPPING_POSITION_PATTERN: str = r"\d{2}-\d{2}"
+## @brief 映射期望色码个数，与环数一致
+MAPPING_COLOR_CODE_COUNT: int = 5
+## @brief 单个色码合法下界
+MAPPING_COLOR_CODE_MIN: int = 0
+## @brief 单个色码合法上界
+MAPPING_COLOR_CODE_MAX: int = 9
+## @brief 映射同步回执成功结果码
+MAPPING_SYNC_RESULT_OK: int = 1
+## @brief 映射同步回执失败结果码
+MAPPING_SYNC_RESULT_FAIL: int = 0
+## @brief 映射同步回执成功消息
+MAPPING_SYNC_MESSAGE_OK: str = "ok"
+## @brief 映射表原子写临时文件后缀
+MAPPING_TABLE_TMP_SUFFIX: str = ".tmp"
 
 ## @brief 识别查表配置：识别改走 ROI 对照表文件，装配时固定传空字典
 EMPTY_ROI_CONFIG: RoiConfig = {}
@@ -178,6 +216,10 @@ EMPTY_ROI_CONFIG: RoiConfig = {}
 EMPTY_CLASS_ITEM_MAP: ClassItemMap = {}
 ## @brief ROI 到物品名绑定：识别改走对照表文件，装配时固定传空字典
 EMPTY_ROI_BIND_MAP: RoiBindMap = {}
+## @brief 映射同步幂等缓存：request_id -> 已成功处理的回执帧，重复请求直接复用
+MAPPING_SYNC_ACK_CACHE: dict[str, dict[str, object]] = {}
+## @brief 映射表版本号；仅成功写盘后递增，坏帧不推进
+MAPPING_TABLE_VERSION: int = 0
 
 
 ## @brief 未绑定采集门面时的占位动作
@@ -660,15 +702,146 @@ def handleRecognizeReq(signal: DecodedSignal, trigger: CaptureTrigger,
     capability.routeCapture(requestId, trigger)
 
 
-## @brief 构造注入的信号键到处理器映射；识别请求走采集触发句柄
+## @brief 校验并归一化 color_codes：恰 5 个 0~9，返回归一化元组，非法返回 None
+#  @param rawCodes 帧内 color_codes 原值
+#  @return 归一化后的 5 位色码元组；非法返回 None
+def normalizeColorCodes(rawCodes: object) -> tuple[int, ...] | None:
+    if not isinstance(rawCodes, (list, tuple)):
+        return None
+    if len(rawCodes) != MAPPING_COLOR_CODE_COUNT:
+        return None
+    codes: list[int] = []
+    for raw in rawCodes:
+        if isinstance(raw, bool):
+            return None
+        if isinstance(raw, int):
+            code = raw
+        elif isinstance(raw, str):
+            try:
+                code = int(raw)
+            except ValueError:
+                return None
+        else:
+            return None
+        if not MAPPING_COLOR_CODE_MIN <= code <= MAPPING_COLOR_CODE_MAX:
+            return None
+        codes.append(code)
+    return tuple(codes)
+
+
+## @brief 校验单条映射条目：position 格式、air_force_no 非空、color_codes 合法
+#  @param rawItem 帧内 items 的单条原值
+#  @return (position, airForceNo, colorCodes)；非法返回 None
+def validateMappingItem(rawItem: object) -> tuple[str, str, tuple[int, ...]] | None:
+    if not isinstance(rawItem, dict):
+        return None
+    position = rawItem.get("position")
+    airForceNo = rawItem.get("air_force_no")
+    if not isinstance(position, str) or re.fullmatch(MAPPING_POSITION_PATTERN, position) is None:
+        return None
+    if not isinstance(airForceNo, str) or not airForceNo.strip():
+        return None
+    colorCodes = normalizeColorCodes(rawItem.get("color_codes"))
+    if colorCodes is None:
+        return None
+    return position, airForceNo.strip(), colorCodes
+
+
+## @brief 构造 mapping_sync_ack 帧
+#  @param requestId 上位机请求标识
+#  @param result 结果码：1 成功，0 失败
+#  @param message 人读消息
+#  @param tableVersion 当前映射表版本号
+#  @return 回执帧字典
+def buildMappingSyncAck(requestId: str, result: int, message: str,
+                        tableVersion: int) -> dict[str, object]:
+    return {
+        "type": MAPPING_SYNC_ACK_TYPE,
+        "request_id": requestId,
+        "result": result,
+        "message": message,
+        "table_version": tableVersion,
+    }
+
+
+## @brief 原子写 mapping.xml：先写临时文件再 os.replace 覆盖
+#  @param items 已校验的 (position, airForceNo, colorCodes) 列表
+#  @return 无
+#  @raises EdgeError 写盘失败时抛出，code=CONFIG
+def writeMappingTable(items: list[tuple[str, str, tuple[int, ...]]]) -> None:
+    root = ElementTree.Element("mappingTable", {"version": MAPPING_TABLE_SCHEMA_VERSION})
+    for position, airForceNo, colorCodes in items:
+        ElementTree.SubElement(root, "item", {
+            "position": position,
+            "toolId": airForceNo,
+            "colorCodes": ",".join(str(code) for code in colorCodes),
+        })
+    targetPath = resolveConfigPath(MAPPING_TABLE_PATH)
+    tmpPath = targetPath + MAPPING_TABLE_TMP_SUFFIX
+    try:
+        ElementTree.ElementTree(root).write(
+            tmpPath, encoding="utf-8", xml_declaration=True,
+        )
+        os.replace(tmpPath, targetPath)
+    except (OSError, ValueError, TypeError) as error:
+        raise EdgeError(ErrorCode.CONFIG, f"映射表写入失败: {error}") from error
+
+
+## @brief 处理 mapping_sync_req：校验后更新 mapping.xml 并按 request_id 幂等回执
+#  @param frame 已解码信号帧
+#  @return mapping_sync_ack 帧；type 不匹配时返回 None
+def handleMappingSync(frame: dict[str, object]) -> dict[str, object] | None:
+    global MAPPING_TABLE_VERSION
+    if frame.get("type") != MAPPING_SYNC_REQ_TYPE:
+        return None
+    rawRequestId = frame.get("request_id")
+    requestId = rawRequestId if isinstance(rawRequestId, str) else ""
+    cached = MAPPING_SYNC_ACK_CACHE.get(requestId)
+    if cached is not None:
+        return dict(cached)
+    if not requestId:
+        return buildMappingSyncAck(
+            requestId, MAPPING_SYNC_RESULT_FAIL, "request_id 缺失或非法", MAPPING_TABLE_VERSION,
+        )
+    rawItems = frame.get("items")
+    if not isinstance(rawItems, list) or not rawItems:
+        return buildMappingSyncAck(
+            requestId, MAPPING_SYNC_RESULT_FAIL, "items 非法或为空", MAPPING_TABLE_VERSION,
+        )
+    validated: list[tuple[str, str, tuple[int, ...]]] = []
+    for rawItem in rawItems:
+        item = validateMappingItem(rawItem)
+        if item is None:
+            return buildMappingSyncAck(
+                requestId, MAPPING_SYNC_RESULT_FAIL, "items 存在非法条目", MAPPING_TABLE_VERSION,
+            )
+        validated.append(item)
+    writeMappingTable(validated)
+    MAPPING_TABLE_VERSION += 1
+    ack = buildMappingSyncAck(
+        requestId, MAPPING_SYNC_RESULT_OK, MAPPING_SYNC_MESSAGE_OK, MAPPING_TABLE_VERSION,
+    )
+    MAPPING_SYNC_ACK_CACHE[requestId] = dict(ack)
+    return ack
+
+
+## @brief 构造注入的信号键到处理器映射；识别请求走采集触发句柄，映射同步直接回执
 #  @param trigger 采集触发句柄（注入）
 #  @param capability 识别能力句柄（注入）
+#  @param ackSender 映射同步回执的发送器（注入）；None 时只落盘不回执
 #  @return 信号键到处理器映射
 def buildAsyncHandlers(trigger: CaptureTrigger,
-                       capability: RecognitionCapability) -> dict[str, AsyncHandler]:
+                       capability: RecognitionCapability,
+                       ackSender: FrameSender | None = None) -> dict[str, AsyncHandler]:
+    def sendMappingAck(frame: dict[str, object]) -> None:
+        ack = handleMappingSync(frame)
+        if ack is not None and ackSender is not None:
+            ackSender(ack)
+
     return {
         RECOGNIZE_REQ_TYPE: partial(handleRecognizeReq, trigger=trigger,
                                     capability=capability),
+        MAPPING_SYNC_REQ_TYPE: sendMappingAck,
     }
 
 
@@ -1534,6 +1707,26 @@ def buildRecognitionInputs(config: IConfig, layout: CaptureLayout,
     )
 
 
+## @brief 按 recognition.algorithm 分派识别引擎；colorRing 走色环引擎，其余保持原 YoloEngine
+#  @param config 配置读取门面（注入）
+#  @param infra 运行基础设施
+#  @param inputs 识别侧装配输入
+#  @return 识别引擎实例
+def buildRecognitionEngine(config: IConfig, infra: Infrastructure,
+                           inputs: RecognitionInputs) -> IRecognitionEngine:
+    algorithm = str(config.get("recognition", ALGORITHM_KEY, default=ALGORITHM_YOLO))
+    if algorithm == ALGORITHM_COLOR_RING:
+        configDir = resolveConfigPath(str(config.get(
+            "recognition", COLOR_RING_CONFIG_DIR_KEY,
+            default=DEFAULT_COLOR_RING_CONFIG_DIR,
+        )))
+        return ColorRingEngine(configDir=configDir, logger=infra.logManager)
+    return YoloEngine.instance(
+        infra.logManager, inputs.inferenceBackend, inputs.nmsIouThreshold,
+        confThreshold=inputs.confidenceThreshold,
+    )
+
+
 ## @brief 收口构造装配参数；配置里剩余的运行参数仍在本函数的构造表达式中按原顺序读取
 #  @param config 配置读取门面（注入）
 #  @param layout 已解析的采集布局
@@ -1542,16 +1735,16 @@ def buildRecognitionInputs(config: IConfig, layout: CaptureLayout,
 #  @return 装配参数集合
 def assembleParts(config: IConfig, layout: CaptureLayout,
                   infra: Infrastructure, inputs: RecognitionInputs) -> AssemblyParts:
+    frameSender = buildFrameSender(TcpComm(
+        infra.socket, infra.maxFrameSize, infra.logManager, infra.safeFrameLimitBytes,
+    ))
     return AssemblyParts(
         logger=infra.logManager,
         socket=infra.socket,
         cameraPairs=inputs.cameraPairs,
         captureDirs=layout.captureDirs,
         recognitionDirs=layout.recognitionDirs,
-        engine=YoloEngine.instance(
-            infra.logManager, inputs.inferenceBackend, inputs.nmsIouThreshold,
-            confThreshold=inputs.confidenceThreshold,
-        ),
+        engine=buildRecognitionEngine(config, infra, inputs),
         modelPath=resolveConfigPath(str(config.get("recognition", "model_path"))),
         frameLoader=lambda _saveDir, _workerId: (b"", b""),
         timeoutRunner=directInference,
@@ -1576,13 +1769,13 @@ def assembleParts(config: IConfig, layout: CaptureLayout,
         buildHeartbeat=buildPeriodicFrame(
             inputs.cameraStatus.readStatus, inputs.startedAt, SOFTWARE_VERSION,
         ),
-        asyncHandlers=buildAsyncHandlers(inputs.captureTrigger, inputs.recognitionCapability),
+        asyncHandlers=buildAsyncHandlers(
+            inputs.captureTrigger, inputs.recognitionCapability, ackSender=frameSender,
+        ),
         failureFrameBuilder=lambda workerId, exception: {
             "type": "error", "workerId": workerId, "message": str(exception),
         },
-        frameSender=buildFrameSender(TcpComm(
-            infra.socket, infra.maxFrameSize, infra.logManager, infra.safeFrameLimitBytes,
-        )),
+        frameSender=frameSender,
         linkStarter=startTcpLink,
         logStarter=infra.logManager.start,
         logStopper=infra.logManager.stop,

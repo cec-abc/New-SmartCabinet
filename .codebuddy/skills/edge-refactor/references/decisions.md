@@ -330,6 +330,27 @@
 - **来源**：用户 2026-11-16 裁决（与测试沟通后确认删除断链补报能力）；代码 / 测试 / SRS / L1 口径已同步。
 - **禁止**：以「历史阶段曾验收 EventCache」为由恢复补发或缓存队列；改动任何已签字阶段的历史证据文件（含 `stages/d/test-report.md`、`stages/d/verification-evidence.md`、`HANDOFF-d.md`、`dplus/handoff.md`）。
 
+## D-21 色环识别改造：XML 三表 + 单路原图坐标 + mapping_sync 幂等（2026-12-07 用户裁决）
+
+**裁决**：用户 2026-12-07 批准色环识别改造三阶段（`e1`/`e2`/`e3`），并对 D-04 / D-05 作如下限定修订：
+
+- **D-04 修订（仅色环模式）**：色环模式的对照数据改用 XML 三表（`color_palette.xml` / `geometry.xml` / `mapping.xml`），
+  位置格式 `layer-position`（如 `01-01`、`01-05`），**去掉 `A-` 前缀**，与数据库 `layer`/`position` 列及上位机 `mapping_sync_req` 的 `position` 对齐。
+  旧识别链路（YOLO 休眠模式）继续保留 `roi_binding.csv` 12 列与 `A-01-xx` 口径，两者互不覆盖、互不改写。
+- **D-05 修订（仅色环模式）**：色环模式的 ROI / 色环圆心坐标基准改为**单路相机原图像素**（配 `referenceWidth/referenceHeight`），
+  不再使用拼接全景；YOLO 休眠模式仍用拼接全景四角点，双轨登记。
+- **新协议帧**：`mapping_sync_req` / `mapping_sync_ack` 走既有 TCP，字段按上位机 `CommTypes.h`：
+  请求 `type/request_id/timestamp/items[{position,air_force_no,color_codes[5]}]`，
+  回执 `type/request_id/result/message/table_version`（D-06 `snake_case`）。
+- **幂等口径**：上位机超时原帧重发时按 `request_id` 去重——重复帧复用同一 ack、不重复写映射、不重复处理；
+  不使用 `seq`、不恢复 EventCache（D-20）。
+
+- **影响阶段**：`e1` / `e2` / `e3`（独立推进，不依赖 `dplus` 签字）。
+- **生效日期**：2026-12-07。
+- **来源**：用户 2026-12-07 指令（XML 与数据库位置对齐、去掉 A-、走 TCP 帧、批准独立推进）。
+- **禁止**：把旧 CSV 的 `A-01-xx` 带进色环 XML；让色环模式继续用拼接全景坐标；改写既有 CSV 与 YOLO 链路；
+  用 `seq` 或 EventCache 做映射同步幂等。
+
 ## 裁决变更协议
 
 1. 只有用户能新增、修改或撤销裁决；助手不得自行推断出「第四条裁决」。
