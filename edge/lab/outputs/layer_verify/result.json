@@ -1,7 +1,7 @@
 {
-  "mode": "fake",
-  "leftCamera": "0",
-  "rightCamera": "1",
+  "mode": "camera",
+  "leftCamera": "1",
+  "rightCamera": "2",
   "workerId": 1,
   "requestId": "req-lab-001",
   "roiCsv": "D:\\CFDZ\\BYJSJ\\New-SmartCabinet\\edge\\config\\roi_binding.csv",
@@ -23,7 +23,7 @@
       "id": "C03",
       "name": "双摄取帧",
       "passed": true,
-      "detail": "mode=fake, left=5545B, right=5530B"
+      "detail": "mode=camera, left=58355B, right=57318B"
     },
     {
       "id": "C04",
@@ -33,7 +33,7 @@
     },
     {
       "id": "C05",
-      "name": "ROI 裁剪",
+      "name": "ROI 区域有效性",
       "passed": true,
       "detail": "1/1"
     },
@@ -59,7 +59,13 @@
       "id": "C09",
       "name": "幂等比对",
       "passed": true,
-      "detail": "2 次 ack 一致"
+      "detail": "1 次 ack 一致"
+    },
+    {
+      "id": "C10",
+      "name": "结果输出",
+      "passed": true,
+      "detail": "D:\\CFDZ\\BYJSJ\\New-SmartCabinet\\edge\\lab\\outputs\\layer_verify\\result.json"
     }
   ],
   "items": [
@@ -83,6 +89,11 @@
     ]
   },
   "idempotent": true,
-  "artifacts": {},
+  "artifacts": {
+    "leftFrame": "D:\\CFDZ\\BYJSJ\\New-SmartCabinet\\edge\\lab\\outputs\\layer_verify\\left.jpg",
+    "rightFrame": "D:\\CFDZ\\BYJSJ\\New-SmartCabinet\\edge\\lab\\outputs\\layer_verify\\right.jpg",
+    "panorama": "D:\\CFDZ\\BYJSJ\\New-SmartCabinet\\edge\\lab\\outputs\\layer_verify\\panorama.png",
+    "roi_01": "D:\\CFDZ\\BYJSJ\\New-SmartCabinet\\edge\\lab\\outputs\\layer_verify\\roi_A_01_01.png"
+  },
   "overallPassed": true
 }

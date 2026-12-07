@@ -169,6 +169,8 @@ DRAW_ROI_OVERLAY_KEY: str = "draw_roi_overlay"
 FRAME_WIDTH_KEY: str = "frame_width"
 ## @brief 采集分辨率高度配置键；0 或缺省 = 相机驱动默认档
 FRAME_HEIGHT_KEY: str = "frame_height"
+## @brief 视频编码配置键：MJPG/YUY2；空串 = 相机驱动默认档
+FRAME_FOURCC_KEY: str = "frame_fourcc"
 
 ## @brief 识别查表配置：识别改走 ROI 对照表文件，装配时固定传空字典
 EMPTY_ROI_CONFIG: RoiConfig = {}
@@ -874,11 +876,13 @@ def defaultStamp() -> str:
 #  @param logger 可选日志器，设备层用它记对焦下发说明
 #  @param frameWidth 请求的采集宽度；0 表示用相机驱动默认档
 #  @param frameHeight 请求的采集高度；0 表示用相机驱动默认档
+#  @param frameFourcc 请求的视频编码（MJPG/YUY2）；空串表示用驱动默认档
 #  @return 设备列表
 def buildCameraDevices(cameraIndices: list[int],
                        logger: ILogger | None = None,
                        frameWidth: int = 0,
-                       frameHeight: int = 0) -> list[ICameraDevice]:
+                       frameHeight: int = 0,
+                       frameFourcc: str = "") -> list[ICameraDevice]:
     return [
         CameraFactory.createDevice(
             str(index), None,
