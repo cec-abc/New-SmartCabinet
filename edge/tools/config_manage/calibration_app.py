@@ -120,6 +120,21 @@ FOURCC_CHAR_COUNT: int = 4
 BITS_PER_BYTE: int = 8
 ## @brief 单字节掩码（CAP_PROP_FOURCC 整数解码用）
 BYTE_MASK: int = 255
+## @brief 实际像素档位下拉项（显示文案, 采集宽, 采集高）；首档回退全局 config.ini
+FRAME_PRESETS: tuple[tuple[str, int, int], ...] = (
+    ("回退全局(0x0)", 0, 0),
+    ("640 x 480", 640, 480),
+    ("1280 x 720", 1280, 720),
+    ("1920 x 1080", 1920, 1080),
+    ("2592 x 1944", 2592, 1944),
+    ("3840 x 2160 (4K)", 3840, 2160),
+)
+## @brief 回退全局档在 FRAME_PRESETS 中的下标
+FRAME_PRESET_FALLBACK_INDEX: int = 0
+## @brief 选中 4K 及以上档自动切 MJPG 的宽阈值
+FOURCC_MJPG_WIDTH_MIN: int = 3840
+## @brief 选中 4K 及以上档自动切 MJPG 的高阈值
+FOURCC_MJPG_HEIGHT_MIN: int = 2160
 ## @brief 设备绝对焦点位置范围（与 CameraDevice 一致）
 FOCUS_POSITION_MIN: float = 0.0
 FOCUS_POSITION_MAX: float = 125.0
@@ -205,9 +220,9 @@ CALIBRATED_YES: str = "是"
 CALIBRATED_NO: str = "否"
 
 ## @brief 主画面可视窗口宽（适配窗口的基准）
-MAX_DISPLAY_WIDTH: int = 960
+MAX_DISPLAY_WIDTH: int = 1600
 ## @brief 主画面可视窗口高（适配窗口的基准）
-MAX_DISPLAY_HEIGHT: int = 720
+MAX_DISPLAY_HEIGHT: int = 900
 ## @brief 掩码预览宽
 MASK_DISPLAY_WIDTH: int = 240
 ## @brief 掩码预览高
@@ -215,23 +230,27 @@ MASK_DISPLAY_HEIGHT: int = 180
 ## @brief 画面刷新周期（毫秒）
 FRAME_LOOP_MS: int = 33
 ## @brief 窗口宽
-WINDOW_WIDTH: int = 1280
+WINDOW_WIDTH: int = 1920
 ## @brief 窗口高
-WINDOW_HEIGHT: int = 840
+WINDOW_HEIGHT: int = 1080
+## @brief 窗口最大化状态串
+WINDOW_STATE_ZOOMED: str = "zoomed"
 ## @brief 布局间距
 PADDING: int = 8
 ## @brief 输入框宽度
 ENTRY_WIDTH: int = 10
 ## @brief 下拉框宽度
 COMBO_WIDTH: int = 8
+## @brief 像素档位下拉框宽度（需容纳 3840 x 2160 (4K)）
+PRESET_COMBO_WIDTH: int = 20
 ## @brief 状态栏换行宽度
 STATUS_WRAP_LENGTH: int = 900
 ## @brief ROI 框线宽
 OVERLAY_LINE_WIDTH: int = 2
 ## @brief 圆心编号文字相对圆心的固定偏移（独立于标记半径）
 OVERLAY_TEXT_OFFSET: int = 12
-## @brief 显示缩放上限（4K 可放大到 1:1 甚至更大）
-DISPLAY_SCALE_MAX: float = 4.0
+## @brief 显示缩放上限（ROI 局部放大标点最多放大到 16 倍）
+DISPLAY_SCALE_MAX: float = 16.0
 ## @brief 显示缩放下限（防止缩到 0）
 DISPLAY_SCALE_MIN: float = 0.05
 ## @brief 滚轮放大/缩小倍率
@@ -871,6 +890,34 @@ def clamp(value: int, lowerBound: int, upperBound: int) -> int:
     return max(lowerBound, min(upperBound, value))
 
 
+## @brief 把浮点数夹到闭区间
+#  @param value 待处理浮点
+#  @param lowerBound 下限
+#  @param upperBound 上限
+#  @return 夹取后的浮点数
+def clampFloat(value: float, lowerBound: float, upperBound: float) -> float:
+    return max(lowerBound, min(upperBound, value))
+
+
+## @brief 按采集宽高精确反查像素档位下拉下标，查不到回退全局档
+#  @param width 采集宽
+#  @param height 采集高
+#  @return FRAME_PRESETS 中匹配项下标，未匹配回 FRAME_PRESET_FALLBACK_INDEX
+def findFramePresetIndex(width: int, height: int) -> int:
+    for index, (_label, presetWidth, presetHeight) in enumerate(FRAME_PRESETS):
+        if presetWidth == width and presetHeight == height:
+            return index
+    return FRAME_PRESET_FALLBACK_INDEX
+
+
+## @brief 判断所选档位是否为 4K 及以上（需自动切 MJPG）
+#  @param width 采集宽
+#  @param height 采集高
+#  @return True 表示宽高均达到 4K 阈值
+def framePresetNeedsMjpg(width: int, height: int) -> bool:
+    return width >= FOURCC_MJPG_WIDTH_MIN and height >= FOURCC_MJPG_HEIGHT_MIN
+
+
 ## @brief 规范一对上下限，避免 inRange 下限大于上限
 #  @param minValue 下限原值
 #  @param maxValue 上限原值
@@ -1187,6 +1234,17 @@ class CalibrationApp(tk.Tk):
         self._userZoomed: bool = False
         self._displayWidth: int = MAX_DISPLAY_WIDTH
         self._displayHeight: int = MAX_DISPLAY_HEIGHT
+        ## @brief 当前显示源图尺寸（全图态=原图，放大态=ROI 裁剪图）
+        self._viewWidth: int = DEFAULT_REFERENCE_WIDTH
+        self._viewHeight: int = DEFAULT_REFERENCE_HEIGHT
+        ## @brief 当前显示源 PIL 图缓存，供滚轮重绘复用
+        self._displaySourceImage: Image.Image | None = None
+        ## @brief 是否处于 ROI 局部放大标点态
+        self._roiZoomActive: bool = False
+        ## @brief 放大态 ROI 左上角原图坐标（坐标反算原点）
+        self._roiZoomOrigin: tuple[int, int] = (NUMERIC_MIN, NUMERIC_MIN)
+        ## @brief 进入放大态时 ROI 填满画布的基准比例
+        self._roiZoomScale: float = DISPLAY_SCALE_MAX
         self._referenceWidth: int = DEFAULT_REFERENCE_WIDTH
         self._referenceHeight: int = DEFAULT_REFERENCE_HEIGHT
         self._mode: str = MODE_ROI
@@ -1233,6 +1291,10 @@ class CalibrationApp(tk.Tk):
         self._positionFilterVar: tk.StringVar = tk.StringVar(value=ALL_CAMERA_LABEL)
         self.title(f"色环标定软件 e3（只读 {configPath.name}）")
         self.geometry(f"{WINDOW_WIDTH}x{WINDOW_HEIGHT}")
+        try:
+            self.state(WINDOW_STATE_ZOOMED)
+        except tk.TclError:
+            pass
         self._buildLayout()
         self._loadPositionList()
         self._syncLensInputs(CAMERA_MIN)
@@ -1398,9 +1460,17 @@ class CalibrationApp(tk.Tk):
         self._lensCameraCombo.current(DEFAULT_CAMERA_SELECTION_INDEX)
         self._lensCameraCombo.pack(fill=tk.X)
         self._lensCameraCombo.bind("<<ComboboxSelected>>", self._onLensCameraSelected)
+        ttk.Label(lensFrame, text="实际像素档位（下拉选择）").pack(fill=tk.X)
+        self._lensPresetCombo: ttk.Combobox = ttk.Combobox(
+            lensFrame,
+            values=[presetLabel for presetLabel, _width, _height in FRAME_PRESETS],
+            state="readonly",
+            width=PRESET_COMBO_WIDTH,
+        )
+        self._lensPresetCombo.current(FRAME_PRESET_FALLBACK_INDEX)
+        self._lensPresetCombo.pack(fill=tk.X)
+        self._lensPresetCombo.bind("<<ComboboxSelected>>", self._onLensPresetSelected)
         for labelText, variable in (
-            ("宽（0=回退全局）", self._lensWidthVar),
-            ("高（0=回退全局）", self._lensHeightVar),
             ("焦点 0~125", self._lensFocusVar),
             ("变焦 0~1020", self._lensZoomVar),
         ):
@@ -1459,6 +1529,11 @@ class CalibrationApp(tk.Tk):
             controlFrame,
             text="点选色环圆心",
             command=lambda: self._setMode(MODE_RING),
+        ).pack(fill=tk.X, pady=PADDING)
+        ttk.Button(
+            controlFrame,
+            text="返回全图（退出 ROI 放大）",
+            command=self._exitRoiZoom,
         ).pack(fill=tk.X, pady=PADDING)
         ttk.Label(controlFrame, text="货位号（可填 A-01-01，导出自动去 A-）").pack(
             fill=tk.X
@@ -1586,8 +1661,7 @@ class CalibrationApp(tk.Tk):
             self._setStatus(str(error))
             return
         self._openCameraIndex = cameraIndex
-        self._displayScale = DISPLAY_SCALE_MAX
-        self._userZoomed = False
+        self._exitRoiZoom(redraw=False)
         self._syncLensInputs(cameraIndex)
         self._setStatus(
             f"已打开 CAM{cameraIndex}（设备索引 {deviceIndex}，"
@@ -1605,6 +1679,7 @@ class CalibrationApp(tk.Tk):
         self._openCameraIndex = None
         self._currentFrame = None
         self._hsvFrame = None
+        self._exitRoiZoom(redraw=False)
         self._setStatus("相机已关闭")
 
     ## @brief 周期刷新画面与掩码预览
@@ -1620,16 +1695,116 @@ class CalibrationApp(tk.Tk):
                 self._setStatus(str(error))
         self.after(FRAME_LOOP_MS, self._updateFrame)
 
-    ## @brief 把当前帧缩放显示到带滚动条的主画布
+    ## @brief 把当前帧缩放显示到带滚动条的主画布；放大态显示 ROI 裁剪图
     #  @param frame 当前 BGR 帧
     def _renderFrameOnCanvas(self, frame: np.ndarray) -> None:
-        rgbFrame: np.ndarray = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        frameHeight: int = int(frame.shape[ARRAY_FIRST_INDEX])
+        frameWidth: int = int(frame.shape[ARRAY_SECOND_INDEX])
+        self._referenceWidth = frameWidth
+        self._referenceHeight = frameHeight
+        sourceFrame: np.ndarray = frame
+        if self._roiZoomActive:
+            if self._roi is None:
+                self._exitRoiZoom(redraw=False)
+            else:
+                sourceFrame = self._cropRoiFrame(frame, self._roi)
+        if self._roiZoomActive:
+            self._viewWidth = int(sourceFrame.shape[ARRAY_SECOND_INDEX])
+            self._viewHeight = int(sourceFrame.shape[ARRAY_FIRST_INDEX])
+        else:
+            self._viewWidth = frameWidth
+            self._viewHeight = frameHeight
+            if not self._userZoomed:
+                self._displayScale = self._fitScale(self._viewWidth, self._viewHeight)
+        rgbFrame: np.ndarray = cv2.cvtColor(sourceFrame, cv2.COLOR_BGR2RGB)
         image: Image.Image = Image.fromarray(rgbFrame)
-        self._referenceWidth = int(image.width)
-        self._referenceHeight = int(image.height)
-        if not self._userZoomed:
-            self._displayScale = self._fitScale(image.width, image.height)
+        self._displaySourceImage = image
         self._applyDisplayedImage(image)
+
+    ## @brief 按 ROI 四角点从原帧裁剪子图（坐标夹到帧边界）
+    #  @param frame 原图 BGR 帧
+    #  @param roi 原图 ROI 四角点
+    #  @return ROI 子图
+    def _cropRoiFrame(self, frame: np.ndarray, roi: tuple[int, int, int, int]) -> np.ndarray:
+        frameHeight: int = int(frame.shape[ARRAY_FIRST_INDEX])
+        frameWidth: int = int(frame.shape[ARRAY_SECOND_INDEX])
+        rawX1, rawY1, rawX2, rawY2 = roi
+        cropX1: int = clamp(rawX1, NUMERIC_MIN, frameWidth)
+        cropX2: int = clamp(max(rawX2, cropX1), NUMERIC_MIN, frameWidth)
+        cropY1: int = clamp(rawY1, NUMERIC_MIN, frameHeight)
+        cropY2: int = clamp(max(rawY2, cropY1), NUMERIC_MIN, frameHeight)
+        cropX2 = max(cropX2, cropX1 + DISPLAY_MIN_SIZE)
+        cropY2 = max(cropY2, cropY1 + DISPLAY_MIN_SIZE)
+        return frame[cropY1:cropY2, cropX1:cropX2]
+
+    ## @brief 框完 ROI 后进入局部放大标点态：裁剪 ROI 并放大到填满主画布
+    #  @param roi 原图 ROI 四角点
+    def _enterRoiZoom(self, roi: tuple[int, int, int, int]) -> None:
+        frame: np.ndarray | None = self._currentFrame
+        if frame is None:
+            return
+        frameHeight: int = int(frame.shape[ARRAY_FIRST_INDEX])
+        frameWidth: int = int(frame.shape[ARRAY_SECOND_INDEX])
+        rawX1, rawY1, rawX2, rawY2 = roi
+        x1: int = clamp(rawX1, NUMERIC_MIN, frameWidth)
+        x2: int = clamp(max(rawX2, x1), NUMERIC_MIN, frameWidth)
+        y1: int = clamp(rawY1, NUMERIC_MIN, frameHeight)
+        y2: int = clamp(max(rawY2, y1), NUMERIC_MIN, frameHeight)
+        x2 = max(x2, x1 + DISPLAY_MIN_SIZE)
+        y2 = max(y2, y1 + DISPLAY_MIN_SIZE)
+        clampedRoi: tuple[int, int, int, int] = (x1, y1, x2, y2)
+        self._roi = clampedRoi
+        roiWidth: int = max(DISPLAY_MIN_SIZE, x2 - x1)
+        roiHeight: int = max(DISPLAY_MIN_SIZE, y2 - y1)
+        scale: float = clampFloat(
+            min(MAX_DISPLAY_WIDTH / roiWidth, MAX_DISPLAY_HEIGHT / roiHeight),
+            DISPLAY_SCALE_MIN,
+            DISPLAY_SCALE_MAX,
+        )
+        if not math.isfinite(scale):
+            scale = DISPLAY_SCALE_MAX
+        self._roiZoomActive = True
+        self._roiZoomOrigin = (x1, y1)
+        self._roiZoomScale = scale
+        self._displayScale = scale
+        self._userZoomed = True
+        self._canvas.xview_moveto(SCROLL_MIN)
+        self._canvas.yview_moveto(SCROLL_MIN)
+        self._renderFrameOnCanvas(frame)
+        self._setStatus(
+            f"已进入 ROI 局部放大标点（{roiWidth}x{roiHeight}，"
+            f"基准 {scale:.{ZOOM_LABEL_DIGITS}f}×）；点选 5 个圆心后点『返回全图』"
+        )
+
+    ## @brief 退出 ROI 放大态并恢复全图显示
+    #  @param redraw 是否立即重绘全图；切换相机/清空时可延后到下一帧
+    def _exitRoiZoom(self, redraw: bool = True) -> None:
+        if not self._roiZoomActive and not redraw:
+            return
+        self._roiZoomActive = False
+        self._roiZoomOrigin = (NUMERIC_MIN, NUMERIC_MIN)
+        self._roiZoomScale = DISPLAY_SCALE_MAX
+        self._displayScale = DISPLAY_SCALE_MAX
+        self._userZoomed = False
+        self._displaySourceImage = None
+        self._canvas.xview_moveto(SCROLL_MIN)
+        self._canvas.yview_moveto(SCROLL_MIN)
+        if redraw:
+            if self._currentFrame is None:
+                self._renderPlaceholderFrame()
+            else:
+                self._renderFrameOnCanvas(self._currentFrame)
+            self._setStatus("已返回全图显示")
+
+    ## @brief 取当前显示源 PIL 图，供滚轮缩放重绘复用
+    #  @return 当前显示源图
+    def _currentDisplayImage(self) -> Image.Image:
+        if self._displaySourceImage is not None:
+            return self._displaySourceImage
+        frame: np.ndarray | None = self._currentFrame
+        if frame is None:
+            return Image.new("RGB", (DISPLAY_MIN_SIZE, DISPLAY_MIN_SIZE))
+        return Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
 
     ## @brief 计算适配窗口的缩放比例（4K 默认缩小到可视窗口）
     #  @param imageWidth 原图宽
@@ -1694,21 +1869,29 @@ class CalibrationApp(tk.Tk):
         scrollY: float = rawY if math.isfinite(rawY) else SCROLL_MIN
         return (max(scrollX, SCROLL_MIN), max(scrollY, SCROLL_MIN))
 
-    ## @brief 把画布控件坐标按当前缩放与滚动偏移换算到原图像素坐标
+    ## @brief 把画布控件坐标换算到当前显示源局部坐标（全图态即原图坐标）
     #  @param canvasX 画布控件 X
     #  @param canvasY 画布控件 Y
-    #  @return （原图 X, 原图 Y）
-    def _canvasToImage(self, canvasX: int, canvasY: int) -> tuple[int, int]:
+    #  @return （显示源局部 X, 显示源局部 Y）
+    def _canvasToLocal(self, canvasX: int, canvasY: int) -> tuple[float, float]:
         safeScale: float = (
             self._displayScale
             if math.isfinite(self._displayScale) and self._displayScale > NUMERIC_MIN
             else DISPLAY_SCALE_MAX
         )
         scrollX, scrollY = self._scrollOffset()
-        return (
-            int((canvasX + scrollX) / safeScale),
-            int((canvasY + scrollY) / safeScale),
-        )
+        return ((canvasX + scrollX) / safeScale, (canvasY + scrollY) / safeScale)
+
+    ## @brief 把画布控件坐标换算到原图像素坐标（放大态叠加 ROI 原点偏移）
+    #  @param canvasX 画布控件 X
+    #  @param canvasY 画布控件 Y
+    #  @return （原图 X, 原图 Y）
+    def _canvasToImage(self, canvasX: int, canvasY: int) -> tuple[int, int]:
+        localX, localY = self._canvasToLocal(canvasX, canvasY)
+        if self._roiZoomActive:
+            originX, originY = self._roiZoomOrigin
+            return (int(originX + localX), int(originY + localY))
+        return (int(localX), int(localY))
 
     ## @brief 滚轮缩放：以鼠标所在原图点为中心，保持该点在屏幕位置不变
     #  @param event 画布滚轮事件
@@ -1723,29 +1906,25 @@ class CalibrationApp(tk.Tk):
             factor = ZOOM_OUT_FACTOR
         else:
             return
-        anchor: tuple[int, int] = self._canvasToImage(event.x, event.y)
-        targetScale: float = clamp(
+        anchorLocal: tuple[float, float] = self._canvasToLocal(event.x, event.y)
+        targetScale: float = clampFloat(
             self._displayScale * factor, DISPLAY_SCALE_MIN, DISPLAY_SCALE_MAX
         )
         if abs(targetScale - self._displayScale) <= POSITION_EPSILON:
             return
         self._userZoomed = True
         self._displayScale = targetScale
-        newWidth: int = max(
-            DISPLAY_MIN_SIZE, int(self._referenceWidth * targetScale)
+        self._applyDisplayedImage(self._currentDisplayImage())
+        safeWidth: int = max(DISPLAY_MIN_SIZE, self._displayWidth)
+        safeHeight: int = max(DISPLAY_MIN_SIZE, self._displayHeight)
+        targetX: float = anchorLocal[ARRAY_FIRST_INDEX] * targetScale - event.x
+        targetY: float = anchorLocal[ARRAY_SECOND_INDEX] * targetScale - event.y
+        self._canvas.xview_moveto(
+            clampFloat(targetX / safeWidth, SCROLL_MIN, SCROLL_MAX)
         )
-        newHeight: int = max(
-            DISPLAY_MIN_SIZE, int(self._referenceHeight * targetScale)
+        self._canvas.yview_moveto(
+            clampFloat(targetY / safeHeight, SCROLL_MIN, SCROLL_MAX)
         )
-        self._displayWidth = newWidth
-        self._displayHeight = newHeight
-        self._applyDisplayedImage(Image.fromarray(
-            cv2.cvtColor(self._currentFrame, cv2.COLOR_BGR2RGB)
-        ))
-        targetX: float = anchor[ARRAY_FIRST_INDEX] * targetScale - event.x
-        targetY: float = anchor[ARRAY_SECOND_INDEX] * targetScale - event.y
-        self._canvas.xview_moveto(clamp(targetX / newWidth, SCROLL_MIN, SCROLL_MAX))
-        self._canvas.yview_moveto(clamp(targetY / newHeight, SCROLL_MIN, SCROLL_MAX))
         self._setStatus(f"缩放比例 {self._formatZoomLabel()}")
 
     ## @brief 右键按下：记录平移起点
@@ -1776,10 +1955,16 @@ class CalibrationApp(tk.Tk):
     def _onPanEnd(self, event: tk.Event[tk.Canvas]) -> None:
         self._panStart = None
 
-    ## @brief 把原图像素点换算到画布坐标
+    ## @brief 把原图像素点换算到画布坐标（放大态先减 ROI 原点再乘当前比例）
     #  @param point 原图像素点
     #  @return （画布 X, 画布 Y）
     def _scalePoint(self, point: tuple[int, int]) -> tuple[int, int]:
+        if self._roiZoomActive:
+            originX, originY = self._roiZoomOrigin
+            return (
+                int((point[ARRAY_FIRST_INDEX] - originX) * self._displayScale),
+                int((point[ARRAY_SECOND_INDEX] - originY) * self._displayScale),
+            )
         return (
             int(point[ARRAY_FIRST_INDEX] * self._displayScale),
             int(point[ARRAY_SECOND_INDEX] * self._displayScale),
@@ -1851,7 +2036,7 @@ class CalibrationApp(tk.Tk):
         self._dragCurrent = self._canvasToImage(event.x, event.y)
         self._drawOverlay()
 
-    ## @brief 左键松开：提交 ROI 并切换到点选色环模式
+    ## @brief 左键松开：提交 ROI、切到点选色环并进入 ROI 局部放大标点态
     #  @param event 画布鼠标事件
     def _onMouseUp(self, event: tk.Event[tk.Canvas]) -> None:
         if self._dragStart is None:
@@ -1861,17 +2046,17 @@ class CalibrationApp(tk.Tk):
         endX, endY = endPoint
         x1, x2 = sorted((startX, endX))
         y1, y2 = sorted((startY, endY))
-        if x2 - x1 < MIN_ROI_SIZE or y2 - y1 < MIN_ROI_SIZE:
-            self._setStatus(f"ROI 太小，边长至少 {MIN_ROI_SIZE} 像素")
-        else:
-            self._roi = (x1, y1, x2, y2)
-            self._rings.clear()
-            self._lastRingPoint = None
-            self._setMode(MODE_RING)
-            self._setStatus(f"ROI 已记录：{self._roi}，请点选 5 个色环圆心")
         self._dragStart = None
         self._dragCurrent = None
-        self._drawOverlay()
+        if x2 - x1 < MIN_ROI_SIZE or y2 - y1 < MIN_ROI_SIZE:
+            self._setStatus(f"ROI 太小，边长至少 {MIN_ROI_SIZE} 像素")
+            self._drawOverlay()
+            return
+        self._roi = (x1, y1, x2, y2)
+        self._rings.clear()
+        self._lastRingPoint = None
+        self._setMode(MODE_RING)
+        self._enterRoiZoom(self._roi)
 
     ## @brief 点选一个色环圆心：校验位置、采样 HSV 作为建议值（不自动覆盖颜色表）
     #  @param point 原图像素点
@@ -2135,6 +2320,7 @@ class CalibrationApp(tk.Tk):
 
     ## @brief 清空当前 ROI、圆心与拖动状态
     def _clearCurrent(self) -> None:
+        self._exitRoiZoom(redraw=False)
         self._roi = None
         self._rings.clear()
         self._dragStart = None
@@ -2287,11 +2473,19 @@ class CalibrationApp(tk.Tk):
         )
         if row is None:
             self._selectedRowPosition = None
+            ## 未标定货位没有可回载的 ROI/圆心，退出放大态并清空旧标定，避免把上一个
+            ## 货位的坐标误写到新货位号上
+            self._exitRoiZoom(redraw=False)
+            self._roi = None
+            self._rings = []
+            self._dragStart = None
+            self._dragCurrent = None
             self._setStatus(
-                f"货位 {position} 尚未标定，可框选 ROI 后点『更新该货位』"
+                f"货位 {position} 尚未标定，请重新框选 ROI 后点『更新该货位』"
             )
             return
         self._selectedRowPosition = position
+        self._exitRoiZoom(redraw=False)
         self._roi = row.roi
         self._rings = [
             RingPoint(
@@ -2358,17 +2552,42 @@ class CalibrationApp(tk.Tk):
         self._clearCurrent()
         self._setStatus(f"货位 {position} 已删除，当前清单 {len(self._calibrationRows)} 条")
 
-    ## @brief 把逐路镜头配置同步到镜头配置区输入框
+    ## @brief 把逐路镜头配置同步到镜头配置区（精确反查像素档位下拉项）
     #  @param cameraIndex 物理相机路号
     def _syncLensInputs(self, cameraIndex: int) -> None:
         profile: CameraProfile | None = self._cameraProfiles.get(cameraIndex)
         if profile is None:
             return
+        self._lensPresetCombo.current(
+            findFramePresetIndex(profile.frameWidth, profile.frameHeight)
+        )
         self._lensWidthVar.set(str(profile.frameWidth))
         self._lensHeightVar.set(str(profile.frameHeight))
         self._lensFocusVar.set(str(profile.focusPosition))
         self._lensZoomVar.set(str(profile.zoomPosition))
         self._lensFourccCombo.set(profile.frameFourcc or FOURCC_DEFAULT)
+
+    ## @brief 像素档位下拉选中：回写宽高 StringVar，4K 及以上自动切 MJPG
+    #  @param event Combobox 选择事件
+    def _onLensPresetSelected(self, event: tk.Event[ttk.Combobox]) -> None:
+        index: int = self._lensPresetCombo.current()
+        if index < ARRAY_FIRST_INDEX or index >= len(FRAME_PRESETS):
+            return
+        width: int = FRAME_PRESETS[index][ARRAY_SECOND_INDEX]
+        height: int = FRAME_PRESETS[index][ARRAY_THIRD_INDEX]
+        self._lensWidthVar.set(str(width))
+        self._lensHeightVar.set(str(height))
+        if framePresetNeedsMjpg(width, height):
+            self._lensFourccCombo.set(FOURCC_MJPG)
+            self._setStatus(
+                f"已选 {width}x{height} 档，FOURCC 自动设为 {FOURCC_MJPG}；"
+                "点『应用到预览』生效"
+            )
+        else:
+            self._setStatus(
+                f"已选像素档位 {width}x{height}（0x0 表示回退全局），"
+                "点『应用到预览』生效"
+            )
 
     ## @brief 镜头配置路号变化
     #  @param event Combobox 选择事件
@@ -2380,8 +2599,9 @@ class CalibrationApp(tk.Tk):
     def _onCameraSelected(self, event: tk.Event[ttk.Combobox]) -> None:
         self._syncLensInputs(int(self._cameraCombo.get()))
 
-    ## @brief 把镜头配置按 CameraDevice 同款顺序应用到当前预览
-    def _applyLensToPreview(self) -> None:
+    ## @brief 把镜头配置区当前 UI 值解析成一路 profile
+    #  @return （路号, 该路镜头配置）；数值先判有限再取范围
+    def _currentLensProfile(self) -> tuple[int, CameraProfile]:
         cameraIndex: int = int(self._lensCameraCombo.get())
         width: int = parseFiniteInt(
             self._lensWidthVar.get(), self._frameWidth, NUMERIC_MIN, FRAME_SIZE_MAX
@@ -2402,6 +2622,11 @@ class CalibrationApp(tk.Tk):
             frameWidth=width, frameHeight=height, frameFourcc=fourcc,
             focusPosition=focus, zoomPosition=zoom,
         )
+        return (cameraIndex, profile)
+
+    ## @brief 把镜头配置按 CameraDevice 同款顺序应用到当前预览
+    def _applyLensToPreview(self) -> None:
+        cameraIndex, profile = self._currentLensProfile()
         self._cameraProfiles[cameraIndex] = profile
         if self._capture is not None and self._openCameraIndex != cameraIndex:
             self._setStatus("镜头配置路号与已打开相机不一致，请先关闭相机")
@@ -2414,6 +2639,12 @@ class CalibrationApp(tk.Tk):
             return
         if self._capture is None and not self._confirmProductionStopped():
             return
+        ## 从已同步的 profile 取回档位值（UI 解析已抽到 _currentLensProfile）
+        width: int = profile.frameWidth
+        height: int = profile.frameHeight
+        fourcc: str = profile.frameFourcc
+        focus: float = profile.focusPosition
+        zoom: float = profile.zoomPosition
         deviceIndex: int = self._cameraIndices[cameraIndex - CAMERA_MIN]
         ## 切档位先释放旧句柄，再按 CameraDevice 顺序（宽→高→FOURCC）重开，最后下发定焦/变焦
         if self._capture is not None:
@@ -2434,8 +2665,7 @@ class CalibrationApp(tk.Tk):
             return
         self._currentFrame = frame
         self._hsvFrame = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-        self._userZoomed = False
-        self._displayScale = DISPLAY_SCALE_MAX
+        self._exitRoiZoom(redraw=False)
         self._renderFrameOnCanvas(frame)
         self._refreshMaskPreview()
         ## 回读驱动实际档位与首帧尺寸；与请求不符仅提示（驱动取最接近档位属正常），不阻断
@@ -2470,6 +2700,10 @@ class CalibrationApp(tk.Tk):
         ):
             self._setStatus("用户取消配置写回")
             return
+        ## 保存前先同步镜头区当前选择：只改了档位/FOURCC 而未点"应用到预览"时，
+        ## 也应按 UI 当前值写回，不能写旧 profile
+        lensIndex, lensProfile = self._currentLensProfile()
+        self._cameraProfiles[lensIndex] = lensProfile
         updates: dict[str, str] = {}
         for cameraIndex in range(CAMERA_MIN, CAMERA_MAX + 1):
             profile: CameraProfile = self._cameraProfiles[cameraIndex]
