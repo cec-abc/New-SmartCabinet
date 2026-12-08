@@ -123,6 +123,30 @@ python -m edge.main
 | `focus_stable_ms` | `200` | 定焦下发后等镜头稳定的毫秒数；程序内部转成秒传给可打断等待，收到停机指令立即返回 |
 | `frame_width` | `0` | 采集宽度；0 或缺省 = 相机驱动默认档（实测 640x480）。**改分辨率必须整表重标 ROI 对照表**。本机可用档：1280x720(30fps) / 1920x1080(6fps) / 2592x1944 / 3840x2160 |
 | `frame_height` | `0` | 采集高度；与 `frame_width` 成对配置，请求值会被驱动取到最接近的原生档位 |
+| `frame_width_1` | `0` | CAM1 逐路采集宽度；0 回退全局 `frame_width`。4K 需配 `frame_fourcc_1=MJPG`；改分辨率须整表重标 geometry.xml |
+| `frame_width_2` | `0` | CAM2 逐路采集宽度；0 回退全局 `frame_width`。4K 需配 `frame_fourcc_2=MJPG`；改分辨率须整表重标 geometry.xml |
+| `frame_width_3` | `0` | CAM3 逐路采集宽度；0 回退全局 `frame_width`。4K 需配 `frame_fourcc_3=MJPG`；改分辨率须整表重标 geometry.xml |
+| `frame_width_4` | `0` | CAM4 逐路采集宽度；0 回退全局 `frame_width`。4K 需配 `frame_fourcc_4=MJPG`；改分辨率须整表重标 geometry.xml |
+| `frame_width_5` | `0` | CAM5 逐路采集宽度；0 回退全局 `frame_width`。4K 需配 `frame_fourcc_5=MJPG`；改分辨率须整表重标 geometry.xml |
+| `frame_width_6` | `0` | CAM6 逐路采集宽度；0 回退全局 `frame_width`。4K 需配 `frame_fourcc_6=MJPG`；改分辨率须整表重标 geometry.xml |
+| `frame_width_7` | `0` | CAM7 逐路采集宽度；0 回退全局 `frame_width`。4K 需配 `frame_fourcc_7=MJPG`；改分辨率须整表重标 geometry.xml |
+| `frame_width_8` | `0` | CAM8 逐路采集宽度；0 回退全局 `frame_width`。4K 需配 `frame_fourcc_8=MJPG`；改分辨率须整表重标 geometry.xml |
+| `frame_height_1` | `0` | CAM1 逐路采集高度；0 回退全局 |
+| `frame_height_2` | `0` | CAM2 逐路采集高度；0 回退全局 |
+| `frame_height_3` | `0` | CAM3 逐路采集高度；0 回退全局 |
+| `frame_height_4` | `0` | CAM4 逐路采集高度；0 回退全局 |
+| `frame_height_5` | `0` | CAM5 逐路采集高度；0 回退全局 |
+| `frame_height_6` | `0` | CAM6 逐路采集高度；0 回退全局 |
+| `frame_height_7` | `0` | CAM7 逐路采集高度；0 回退全局 |
+| `frame_height_8` | `0` | CAM8 逐路采集高度；0 回退全局 |
+| `frame_fourcc_1` | `` | CAM1 视频编码 MJPG/YUY2/空=默认；4K 必须 MJPG |
+| `frame_fourcc_2` | `` | CAM2 视频编码 MJPG/YUY2/空=默认；4K 必须 MJPG |
+| `frame_fourcc_3` | `` | CAM3 视频编码 MJPG/YUY2/空=默认；4K 必须 MJPG |
+| `frame_fourcc_4` | `` | CAM4 视频编码 MJPG/YUY2/空=默认；4K 必须 MJPG |
+| `frame_fourcc_5` | `` | CAM5 视频编码 MJPG/YUY2/空=默认；4K 必须 MJPG |
+| `frame_fourcc_6` | `` | CAM6 视频编码 MJPG/YUY2/空=默认；4K 必须 MJPG |
+| `frame_fourcc_7` | `` | CAM7 视频编码 MJPG/YUY2/空=默认；4K 必须 MJPG |
+| `frame_fourcc_8` | `` | CAM8 视频编码 MJPG/YUY2/空=默认；4K 必须 MJPG |
 
 > **对焦什么时候生效**：定焦指令是**相机打开成功之后**才下发的。
 > 上位机发起一次扫描、采集线程把相机打开的那一刻，程序才给 8 路相机逐路下发
@@ -182,13 +206,32 @@ python -m edge.main
 
 ### 3.6 上位机下发的指令与边缘机回应
 
-当前边缘机链路**只注册 `recognize_req` 一种下行请求**，收到即回 `recognize_ack`：
-一次请求只回一帧，清单覆盖全部已登记货位。
+当前边缘机链路注册两种下行请求：`recognize_req` 回 `recognize_ack`（一次请求一帧、
+清单覆盖全部已登记货位），`mapping_sync_req` 回 `mapping_sync_ack`
+（按 `request_id` 幂等落盘 `mapping.xml`）。
 **不回应的后果是上位机等满 3 秒 × 3 次重发后报超时**，界面上的功能等于不可用。
 
 `open_req` / `open_ack` 尚未在边缘机链路中落地：未注册的信号只记一条日志、不回应。
 开柜与 IO 板状态由上位机侧处理，不在本软件的职责范围内。
-出网帧只有 `periodic` 与 `recognize_ack` 两种。
+出网帧为 `periodic` / `recognize_ack` / `mapping_sync_ack` 三种。
+
+### 3.7 `[calibration]` 色环标定参数
+
+| 键 | 当前值 | 含义 |
+| --- | --- | --- |
+| `ring_radius` | `3` | 标定软件点选的色环圆心半径（像素），写入 geometry.xml 供生产采样 |
+| `sample_radius` | `1` | 采样 HSV 中值时的邻域半径（像素），比圆心半径小以精准取色 |
+| `min_ring_distance` | `6` | 相邻色环圆心最小间距（像素） |
+| `marker_min_radius` | `2` | 画面上圆心标记的最小绘制半径（像素）；大图缩小时不小于此值 |
+
+> 这些值只影响标定软件与 geometry.xml 的坐标生成，不改识别算法。
+> 4K 图上请把 `ring_radius`/`sample_radius` 按实际色环物理尺寸调小，避免采样混入底色。
+
+### 3.8 标定软件使用须知（非配置项）
+
+标定软件位于 `edge/tools/config_manage/`，运行前先停止生产程序以免抢占摄像头。
+它从 `mapping.xml` 读取货位清单，按摄像头列出货位供选择，选中后框 ROI 与点 5 个圆心；
+画面支持滚轮缩放、右键拖动平移，便于 4K 图上精准取色。
 
 ---
 

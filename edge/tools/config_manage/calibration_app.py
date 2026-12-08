@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import configparser
+import math
 import os
 import re
+import shutil
 import tempfile
 import tkinter as tk
 import tkinter.messagebox as messagebox
@@ -19,6 +21,7 @@ from PIL import Image, ImageTk  # type: ignore
 
 from edge.exceptions import EdgeError, ErrorCode
 from edge.infra.color_palette_loader import ColorPaletteLoader
+from edge.infra.mapping_loader import MappingItem, MappingLoader
 from edge.infra.ring_geometry_loader import RingGeometryLoader
 
 ## @file edge/tools/config_manage/calibration_app.py
@@ -39,17 +42,47 @@ DEFAULT_CONFIG_PATH: Path = OUTPUT_DIR / "config.ini"
 GEOMETRY_PATH: Path = OUTPUT_DIR / "geometry.xml"
 ## @brief 颜色表产物路径
 COLOR_PALETTE_PATH: Path = OUTPUT_DIR / "color_palette.xml"
+## @brief 映射表输入路径（启动时读取 position→toolId）
+MAPPING_PATH: Path = OUTPUT_DIR / "mapping.xml"
+## @brief 几何默认基准尺寸（geometry.xml 缺失时的占位图尺寸）
+DEFAULT_REFERENCE_WIDTH: int = 640
+DEFAULT_REFERENCE_HEIGHT: int = 480
+## @brief config.ini 节标题行匹配
+CONFIG_SECTION_PATTERN: re.Pattern[str] = re.compile(r"^\s*\[([^\]]+)\]\s*$")
 
 ## @brief 配置节名：相机参数
 USB_SECTION: str = "usb"
+## @brief 配置节名：标定参数
+CALIBRATION_SECTION: str = "calibration"
 ## @brief 配置键：相机设备索引列表
 CAMERA_INDICES_KEY: str = "camera_indices"
-## @brief 配置键：采集宽度
+## @brief 配置键：全局采集宽度（未配置逐路宽度的回退）
 FRAME_WIDTH_KEY: str = "frame_width"
-## @brief 配置键：采集高度
+## @brief 配置键：全局采集高度（未配置逐路高度的回退）
 FRAME_HEIGHT_KEY: str = "frame_height"
+## @brief 逐路采集宽/高/FOURCC 键名前缀，后接路号 1~8
+FRAME_WIDTH_KEY_PREFIX: str = "frame_width_"
+FRAME_HEIGHT_KEY_PREFIX: str = "frame_height_"
+FRAME_FOURCC_KEY_PREFIX: str = "frame_fourcc_"
+## @brief 配置键：逐路定焦位置（逗号分隔 8 值，生产口径）
+FOCUS_POSITIONS_KEY: str = "focus_positions"
+## @brief 配置键：逐路变焦位置（逗号分隔 8 值，生产口径）
+ZOOM_POSITIONS_KEY: str = "zoom_positions"
+## @brief 标定参数配置键：圆心写入半径 / 采样半径 / 最小圆心间距 / 标记最小显示半径
+RING_RADIUS_KEY: str = "ring_radius"
+SAMPLE_RADIUS_KEY: str = "sample_radius"
+MIN_RING_DISTANCE_KEY: str = "min_ring_distance"
+MARKER_MIN_RADIUS_KEY: str = "marker_min_radius"
 ## @brief 配置文件编码
 CONFIG_ENCODING: str = "UTF-8"
+## @brief 配置写回备份后缀
+CONFIG_BACKUP_SUFFIX: str = ".bak"
+## @brief 采集尺寸上限（与几何 loader 坐标上限对齐）
+FRAME_SIZE_MAX: int = 8192
+## @brief 标定参数上限：圆心半径 / 采样半径 / 最小间距 / 标记半径
+RING_PARAM_MAX: int = 256
+## @brief 配置行匹配：键名前缀 + 路号 + 等号（保留原注释与顺序）
+CONFIG_LINE_PATTERN: str = r"^(\s*{0}\s*=\s*).*?(\s*(?:[#;].*)?)$"
 
 ## @brief 物理相机路号下限（界面选择 1~8）
 CAMERA_MIN: int = 1
@@ -65,14 +98,36 @@ RING_COUNT: int = 5
 RING_INDEX_MIN: int = 1
 ## @brief 预期色环编号集合
 EXPECTED_RING_INDICES: tuple[int, ...] = tuple(range(RING_INDEX_MIN, RING_COUNT + 1))
-## @brief 色环圆心默认半径
-RING_RADIUS_DEFAULT: int = 6
-## @brief HSV 中值采样邻域半径
-RING_SAMPLE_RADIUS: int = 3
-## @brief 相邻圆心最小间距（按横纵方向判定）
-MIN_RING_DISTANCE: int = RING_RADIUS_DEFAULT * 2
+## @brief 色环圆心默认半径（圆心小、图大；可被 config.ini 覆盖）
+RING_RADIUS_DEFAULT: int = 3
+## @brief HSV 中值采样邻域半径（可被 config.ini 覆盖）
+RING_SAMPLE_RADIUS: int = 1
+## @brief 相邻圆心最小间距（按横纵方向判定；可被 config.ini 覆盖）
+MIN_RING_DISTANCE: int = 6
+## @brief 缩略后圆心最小显示半径（可被 config.ini 覆盖）
+MARKER_MIN_RADIUS_DEFAULT: int = 2
 ## @brief 有效 ROI 的最小边长
 MIN_ROI_SIZE: int = 10
+
+## @brief FOURCC 默认（空串=驱动默认档）/ 下拉可选项
+FOURCC_DEFAULT: str = ""
+FOURCC_MJPG: str = "MJPG"
+FOURCC_YUY2: str = "YUY2"
+FOURCC_OPTIONS: tuple[str, ...] = (FOURCC_DEFAULT, FOURCC_MJPG, FOURCC_YUY2)
+## @brief FOURCC 字符数
+FOURCC_CHAR_COUNT: int = 4
+## @brief 每字节位数（CAP_PROP_FOURCC 整数解码用）
+BITS_PER_BYTE: int = 8
+## @brief 单字节掩码（CAP_PROP_FOURCC 整数解码用）
+BYTE_MASK: int = 255
+## @brief 设备绝对焦点位置范围（与 CameraDevice 一致）
+FOCUS_POSITION_MIN: float = 0.0
+FOCUS_POSITION_MAX: float = 125.0
+## @brief 设备绝对变焦位置范围（与 CameraDevice 一致）
+ZOOM_POSITION_MIN: float = 0.0
+ZOOM_POSITION_MAX: float = 1020.0
+## @brief 定焦/变焦写入前的浮点容差
+POSITION_EPSILON: float = 1e-9
 
 ## @brief 颜色码下限
 COLOR_CODE_MIN: int = 0
@@ -131,10 +186,27 @@ MODE_RING: str = "ring"
 MODE_LABEL_ROI: str = "当前模式：框选 ROI（左键按下-拖动-松开）"
 ## @brief 模式提示文案：点选色环圆心
 MODE_LABEL_RING: str = "当前模式：点选色环圆心（左键点选 1~5）"
+## @brief 画布操作提示：缩放与平移
+CANVAS_HINT: str = "滚轮缩放（以鼠标为中心）· 右键拖动平移"
+## @brief 颜色表全局固定 10 色的界面明示
+COLOR_TABLE_HINT: str = "颜色表为全局 10 色色卡，与货位号无关，HSV 区间固定后所有货位共用"
+## @brief 未分配摄像头的货位分组名
+UNASSIGNED_CAMERA_LABEL: str = "未分配"
+## @brief 货位清单全部镜头筛选项
+ALL_CAMERA_LABEL: str = "全部"
+## @brief 货位清单列名
+POSITION_COLUMNS: tuple[str, ...] = ("货位号", "工具编号", "是否已标定")
+## @brief 货位清单列宽
+POSITION_COLUMN_WIDTHS: tuple[int, ...] = (100, 130, 90)
+## @brief 货位清单可见行数
+POSITION_TREE_HEIGHT: int = 8
+## @brief 标定状态文案
+CALIBRATED_YES: str = "是"
+CALIBRATED_NO: str = "否"
 
-## @brief 主画面最大显示宽
+## @brief 主画面可视窗口宽（适配窗口的基准）
 MAX_DISPLAY_WIDTH: int = 960
-## @brief 主画面最大显示高
+## @brief 主画面可视窗口高（适配窗口的基准）
 MAX_DISPLAY_HEIGHT: int = 720
 ## @brief 掩码预览宽
 MASK_DISPLAY_WIDTH: int = 240
@@ -156,14 +228,26 @@ COMBO_WIDTH: int = 8
 STATUS_WRAP_LENGTH: int = 900
 ## @brief ROI 框线宽
 OVERLAY_LINE_WIDTH: int = 2
-## @brief 圆心编号文字相对圆的偏移
+## @brief 圆心编号文字相对圆心的固定偏移（独立于标记半径）
 OVERLAY_TEXT_OFFSET: int = 12
-## @brief 缩略后圆心最小显示半径
-MIN_DISPLAY_RADIUS: int = 4
-## @brief 显示缩放上限
-DISPLAY_SCALE_MAX: float = 1.0
+## @brief 显示缩放上限（4K 可放大到 1:1 甚至更大）
+DISPLAY_SCALE_MAX: float = 4.0
+## @brief 显示缩放下限（防止缩到 0）
+DISPLAY_SCALE_MIN: float = 0.05
+## @brief 滚轮放大/缩小倍率
+ZOOM_IN_FACTOR: float = 1.25
+ZOOM_OUT_FACTOR: float = 0.8
+## @brief Windows 滚轮一格 delta / Linux 滚轮上下键号
+WHEEL_DELTA_PER_NOTCH: int = 120
+WHEEL_BUTTON_UP: int = 4
+WHEEL_BUTTON_DOWN: int = 5
+## @brief 缩放比例显示小数位
+ZOOM_LABEL_DIGITS: int = 2
 ## @brief 显示尺寸下限
 DISPLAY_MIN_SIZE: int = 1
+## @brief 滚动位置合法区间
+SCROLL_MIN: float = 0.0
+SCROLL_MAX: float = 1.0
 ## @brief numpy reshape 自动推导维度标记
 RESHAPE_AUTO: int = -1
 ## @brief 索引步进
@@ -294,10 +378,12 @@ class RingPoint:
     cx: int
     ## @brief 圆心 Y（单路原图像素）
     cy: int
-    ## @brief 采样半径
+    ## @brief 采样/写入半径（来自 config.ini 的 ring_radius）
     radius: int
     ## @brief 对应颜色码（0~9）
     colorCode: int
+    ## @brief 点选时的 HSV 采样建议值；仅供人工确认，不自动覆盖颜色表
+    suggestedHsv: tuple[int, int, int] | None = None
 
 
 ## @brief 一个货位的完整标定记录
@@ -319,36 +405,238 @@ class CalibrationRow:
     referenceHeight: int
 
 
+## @brief 单路镜头配置：分辨率、FOURCC 与定焦/变焦
+@dataclass
+class CameraProfile:
+    ## @brief 采集宽，0 表示驱动默认档
+    frameWidth: int = NUMERIC_MIN
+    ## @brief 采集高，0 表示驱动默认档
+    frameHeight: int = NUMERIC_MIN
+    ## @brief 视频编码四字符；空串表示驱动默认档
+    frameFourcc: str = FOURCC_DEFAULT
+    ## @brief 绝对焦点位置（0~125）
+    focusPosition: float = FOCUS_POSITION_MIN
+    ## @brief 绝对变焦位置（0~1020）
+    zoomPosition: float = ZOOM_POSITION_MIN
+
+
+## @brief 只读相机配置汇总：索引列表、全局回退与逐路配置
+@dataclass
+class CameraSettings:
+    ## @brief 相机设备索引列表
+    cameraIndices: list[int]
+    ## @brief 全局采集宽（逐路未配置时的回退）
+    frameWidth: int
+    ## @brief 全局采集高（逐路未配置时的回退）
+    frameHeight: int
+    ## @brief 逐路镜头配置，键为路号 1~8
+    profiles: dict[int, CameraProfile]
+
+
+## @brief 标定参数：圆心半径、采样半径、最小圆心间距、标记最小显示半径
+@dataclass
+class CalibrationSettings:
+    ## @brief 写入 geometry.xml 的圆心半径
+    ringRadius: int = RING_RADIUS_DEFAULT
+    ## @brief HSV 中值采样邻域半径
+    sampleRadius: int = RING_SAMPLE_RADIUS
+    ## @brief 相邻圆心最小间距
+    minRingDistance: int = MIN_RING_DISTANCE
+    ## @brief 圆心标记最小显示半径
+    markerMinRadius: int = MARKER_MIN_RADIUS_DEFAULT
+
+
+## @brief 货位清单条目：货位号、工具编号、所属相机路号
+@dataclass
+class PositionEntry:
+    ## @brief 去 A- 的货位号
+    position: str
+    ## @brief 工具编号
+    toolId: str
+    ## @brief 所属相机路号；None 表示 geometry.xml 尚未分配
+    cameraIndex: int | None
+
+
 ## @brief 求默认配置路径
 #  @return edge/config/config.ini 路径
 def resolveConfigPath() -> Path:
     return DEFAULT_CONFIG_PATH
 
 
-## @brief 只读载入相机索引与采集分辨率
+## @brief 只读载入 ConfigParser；任何解析失败均按配置错误抛出
 #  @param configPath 配置文件路径
-#  @return （相机设备索引列表, 采集宽, 采集高）；宽高为 0 表示驱动默认档
+#  @return ConfigParser 实例
 #  @raises EdgeError 配置文件不可读时抛出
-def readCameraSettings(configPath: Path) -> tuple[list[int], int, int]:
+def loadConfigParser(configPath: Path) -> configparser.ConfigParser:
     parser = configparser.ConfigParser()
     if not parser.read(configPath, encoding=CONFIG_ENCODING):
         raise EdgeError(ErrorCode.CONFIG, f"只读配置失败：{configPath}")
+    return parser
+
+
+## @brief 读整数前先转 float 判有限（D-19），非法值回退到默认值并夹到闭区间
+#  @param rawText 原始配置文本
+#  @param fallback 非法时回退值
+#  @param lowerBound 下界（含）
+#  @param upperBound 上界（含）
+#  @return 有限且落在闭区间的整数
+def parseFiniteInt(rawText: str, fallback: int, lowerBound: int,
+                   upperBound: int) -> int:
+    text: str = rawText.strip()
+    if not text:
+        return fallback
+    try:
+        value: float = float(text)
+    except ValueError:
+        return fallback
+    if not math.isfinite(value) or float(int(value)) != value:
+        return fallback
+    return clamp(int(value), lowerBound, upperBound)
+
+
+## @brief 读浮点前先判有限（D-19），非法值回退到默认值并夹到闭区间
+#  @param rawText 原始配置文本
+#  @param fallback 非法时回退值
+#  @param lowerBound 下界（含）
+#  @param upperBound 上界（含）
+#  @return 有限且落在闭区间的浮点数
+def parseFiniteFloat(rawText: str, fallback: float, lowerBound: float,
+                     upperBound: float) -> float:
+    text: str = rawText.strip()
+    if not text:
+        return fallback
+    try:
+        value: float = float(text)
+    except ValueError:
+        return fallback
+    if not math.isfinite(value):
+        return fallback
+    return max(lowerBound, min(upperBound, value))
+
+
+## @brief 规范 FOURCC 文本：只接受空串或 4 个 ASCII 字符，其余按默认档处理
+#  @param rawText 原始配置文本
+#  @return 规范后的 FOURCC
+def normalizeFourcc(rawText: str) -> str:
+    fourcc: str = rawText.strip().upper()
+    if not fourcc:
+        return FOURCC_DEFAULT
+    if len(fourcc) != FOURCC_CHAR_COUNT or not fourcc.isascii():
+        return FOURCC_DEFAULT
+    return fourcc
+
+
+## @brief 读逗号分隔的逐路浮点配置（定焦/变焦）
+#  @param rawText 原始配置文本
+#  @param valueCount 期望路数
+#  @param lowerBound 下界（含）
+#  @param upperBound 上界（含）
+#  @return 长度固定为 valueCount 的浮点列表
+def parseOpticalValues(rawText: str, valueCount: int, lowerBound: float,
+                       upperBound: float) -> list[float]:
+    parts: list[str] = [part.strip() for part in rawText.split(",")]
+    return [
+        parseFiniteFloat(
+            parts[index] if index < len(parts) else "",
+            lowerBound, lowerBound, upperBound,
+        )
+        for index in range(valueCount)
+    ]
+
+
+## @brief 只读载入相机索引、全局回退档与逐路镜头配置
+#  @param configPath 配置文件路径
+#  @return 相机配置汇总
+#  @raises EdgeError 配置文件不可读时抛出
+def readCameraSettings(configPath: Path) -> CameraSettings:
+    parser: configparser.ConfigParser = loadConfigParser(configPath)
     rawIndices: str = parser.get(USB_SECTION, CAMERA_INDICES_KEY, fallback="")
     cameraIndices: list[int] = [
-        int(part.strip()) for part in rawIndices.split(",") if part.strip()
+        parsed for part in rawIndices.split(",")
+        if (parsed := parseFiniteInt(part, -INDEX_STEP, CAMERA_MIN, CAMERA_MAX)) > NUMERIC_MIN
     ]
     if not cameraIndices:
         cameraIndices = list(DEFAULT_CAMERA_INDICES)
-    frameWidth: int = parser.getint(
-        USB_SECTION, FRAME_WIDTH_KEY, fallback=NUMERIC_MIN
+    frameWidth: int = parseFiniteInt(
+        parser.get(USB_SECTION, FRAME_WIDTH_KEY, fallback=str(NUMERIC_MIN)),
+        NUMERIC_MIN, NUMERIC_MIN, FRAME_SIZE_MAX,
     )
-    frameHeight: int = parser.getint(
-        USB_SECTION, FRAME_HEIGHT_KEY, fallback=NUMERIC_MIN
+    frameHeight: int = parseFiniteInt(
+        parser.get(USB_SECTION, FRAME_HEIGHT_KEY, fallback=str(NUMERIC_MIN)),
+        NUMERIC_MIN, NUMERIC_MIN, FRAME_SIZE_MAX,
     )
-    return (
-        cameraIndices,
-        max(NUMERIC_MIN, frameWidth),
-        max(NUMERIC_MIN, frameHeight),
+    focusValues: list[float] = parseOpticalValues(
+        parser.get(USB_SECTION, FOCUS_POSITIONS_KEY, fallback=""),
+        CAMERA_MAX, FOCUS_POSITION_MIN, FOCUS_POSITION_MAX,
+    )
+    zoomValues: list[float] = parseOpticalValues(
+        parser.get(USB_SECTION, ZOOM_POSITIONS_KEY, fallback=""),
+        CAMERA_MAX, ZOOM_POSITION_MIN, ZOOM_POSITION_MAX,
+    )
+    profiles: dict[int, CameraProfile] = {}
+    for cameraIndex in range(CAMERA_MIN, CAMERA_MAX + 1):
+        perWidth: int = parseFiniteInt(
+            parser.get(
+                USB_SECTION, f"{FRAME_WIDTH_KEY_PREFIX}{cameraIndex}",
+                fallback=str(NUMERIC_MIN),
+            ),
+            NUMERIC_MIN, NUMERIC_MIN, FRAME_SIZE_MAX,
+        )
+        perHeight: int = parseFiniteInt(
+            parser.get(
+                USB_SECTION, f"{FRAME_HEIGHT_KEY_PREFIX}{cameraIndex}",
+                fallback=str(NUMERIC_MIN),
+            ),
+            NUMERIC_MIN, NUMERIC_MIN, FRAME_SIZE_MAX,
+        )
+        perFourcc: str = normalizeFourcc(
+            parser.get(
+                USB_SECTION, f"{FRAME_FOURCC_KEY_PREFIX}{cameraIndex}", fallback="",
+            )
+        )
+        opticalIndex: int = cameraIndex - CAMERA_MIN
+        profiles[cameraIndex] = CameraProfile(
+            frameWidth=perWidth if perWidth > NUMERIC_MIN else frameWidth,
+            frameHeight=perHeight if perHeight > NUMERIC_MIN else frameHeight,
+            frameFourcc=perFourcc,
+            focusPosition=focusValues[opticalIndex],
+            zoomPosition=zoomValues[opticalIndex],
+        )
+    return CameraSettings(
+        cameraIndices=cameraIndices,
+        frameWidth=frameWidth,
+        frameHeight=frameHeight,
+        profiles=profiles,
+    )
+
+
+## @brief 只读标定参数（圆心半径/采样半径/最小间距/标记最小半径）
+#  @param configPath 配置文件路径
+#  @return 标定参数
+#  @raises EdgeError 配置文件不可读时抛出
+def readCalibrationSettings(configPath: Path) -> CalibrationSettings:
+    parser: configparser.ConfigParser = loadConfigParser(configPath)
+    return CalibrationSettings(
+        ringRadius=parseFiniteInt(
+            parser.get(CALIBRATION_SECTION, RING_RADIUS_KEY,
+                       fallback=str(RING_RADIUS_DEFAULT)),
+            RING_RADIUS_DEFAULT, INDEX_STEP, RING_PARAM_MAX,
+        ),
+        sampleRadius=parseFiniteInt(
+            parser.get(CALIBRATION_SECTION, SAMPLE_RADIUS_KEY,
+                       fallback=str(RING_SAMPLE_RADIUS)),
+            RING_SAMPLE_RADIUS, INDEX_STEP, RING_PARAM_MAX,
+        ),
+        minRingDistance=parseFiniteInt(
+            parser.get(CALIBRATION_SECTION, MIN_RING_DISTANCE_KEY,
+                       fallback=str(MIN_RING_DISTANCE)),
+            MIN_RING_DISTANCE, INDEX_STEP, RING_PARAM_MAX,
+        ),
+        markerMinRadius=parseFiniteInt(
+            parser.get(CALIBRATION_SECTION, MARKER_MIN_RADIUS_KEY,
+                       fallback=str(MARKER_MIN_RADIUS_DEFAULT)),
+            MARKER_MIN_RADIUS_DEFAULT, INDEX_STEP, RING_PARAM_MAX,
+        ),
     )
 
 
@@ -360,22 +648,205 @@ def resolveCaptureBackend() -> int:
     return int(getattr(cv2, BACKEND_LINUX, BACKEND_FALLBACK))
 
 
-## @brief 打开相机设备
+## @brief 按 CameraDevice 同款顺序下发分辨率与 FOURCC：先宽高再 FOURCC
+#  @param capture OpenCV 采集句柄
+#  @param frameWidth 采集宽，0 表示不设置
+#  @param frameHeight 采集高，0 表示不设置
+#  @param frameFourcc 视频编码四字符，空串表示不设置
+def applyFrameSettings(capture: Any, frameWidth: int, frameHeight: int,
+                       frameFourcc: str) -> None:
+    if math.isfinite(frameWidth) and frameWidth > NUMERIC_MIN:
+        capture.set(cv2.CAP_PROP_FRAME_WIDTH, frameWidth)
+    if math.isfinite(frameHeight) and frameHeight > NUMERIC_MIN:
+        capture.set(cv2.CAP_PROP_FRAME_HEIGHT, frameHeight)
+    if normalizeFourcc(frameFourcc):
+        fourccCode: int = int(cv2.VideoWriter_fourcc(*normalizeFourcc(frameFourcc)))
+        capture.set(cv2.CAP_PROP_FOURCC, fourccCode)
+
+
+## @brief 下发定焦/变焦：先关自动对焦，再焦点，再变焦
+#  @param capture OpenCV 采集句柄
+#  @param focusPosition 绝对焦点位置（0~125）
+#  @param zoomPosition 绝对变焦位置（0~1020）
+#  @return 是否成功下发变焦（图像处理库缺 CAP_PROP_ZOOM 时返回 False）
+def applyFocusZoom(capture: Any, focusPosition: float, zoomPosition: float) -> bool:
+    focusValue: float = parseFiniteFloat(
+        str(focusPosition), FOCUS_POSITION_MIN, FOCUS_POSITION_MIN, FOCUS_POSITION_MAX,
+    )
+    zoomValue: float = parseFiniteFloat(
+        str(zoomPosition), ZOOM_POSITION_MIN, ZOOM_POSITION_MIN, ZOOM_POSITION_MAX,
+    )
+    autoFocusProperty: Any = getattr(cv2, "CAP_PROP_AUTOFOCUS", None)
+    if autoFocusProperty is not None:
+        capture.set(int(autoFocusProperty), 0.0)
+    focusProperty: int = int(
+        getattr(cv2, "CAP_PROP_FOCUS_ABSOLUTE", getattr(cv2, "CAP_PROP_FOCUS", 0))
+    )
+    capture.set(focusProperty, focusValue)
+    zoomProperty: Any = getattr(cv2, "CAP_PROP_ZOOM", None)
+    if zoomProperty is None:
+        return False
+    capture.set(int(zoomProperty), zoomValue)
+    return True
+
+
+## @brief 打开相机设备并按 CameraDevice 顺序设置分辨率与 FOURCC
 #  @param deviceIndex 配置映射出的真实设备索引
 #  @param frameWidth 采集宽，0 表示不设置
 #  @param frameHeight 采集高，0 表示不设置
+#  @param frameFourcc 视频编码四字符，空串表示不设置
 #  @return OpenCV 采集句柄
 #  @raises EdgeError 设备打不开时抛出
-def openCamera(deviceIndex: int, frameWidth: int, frameHeight: int) -> Any:
+def openCamera(deviceIndex: int, frameWidth: int, frameHeight: int,
+               frameFourcc: str = FOURCC_DEFAULT) -> Any:
     capture: Any = cv2.VideoCapture(deviceIndex, resolveCaptureBackend())
     if not capture.isOpened():
         capture.release()
         raise EdgeError(ErrorCode.CAPTURE, f"相机设备索引 {deviceIndex} 打开失败")
-    if frameWidth > NUMERIC_MIN:
-        capture.set(cv2.CAP_PROP_FRAME_WIDTH, frameWidth)
-    if frameHeight > NUMERIC_MIN:
-        capture.set(cv2.CAP_PROP_FRAME_HEIGHT, frameHeight)
+    applyFrameSettings(capture, frameWidth, frameHeight, frameFourcc)
     return capture
+
+
+## @brief 把 CAP_PROP_FOURCC 读出的整数还原为四字符编码文本
+#  @param fourccCode 采集库返回的 FOURCC 整数
+#  @return 四个 ASCII 字符组成的编码（如 MJPG）；无有效编码时返回空串
+def decodeFourcc(fourccCode: int) -> str:
+    return "".join(
+        chr((fourccCode >> (BITS_PER_BYTE * shift)) & BYTE_MASK)
+        for shift in range(FOURCC_CHAR_COUNT)
+    )
+
+
+## @brief 回读采集句柄当前实际生效的采集档位（驱动可能取最接近档位）
+#  @param capture OpenCV 采集句柄
+#  @return （实际宽, 实际高, 实际 FOURCC 文本）
+def readCaptureProfile(capture: Any) -> tuple[int, int, str]:
+    rawWidth: float = float(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
+    rawHeight: float = float(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    rawFourcc: float = float(capture.get(cv2.CAP_PROP_FOURCC))
+    width: int = (
+        int(rawWidth) if math.isfinite(rawWidth) and rawWidth > NUMERIC_MIN
+        else NUMERIC_MIN
+    )
+    height: int = (
+        int(rawHeight) if math.isfinite(rawHeight) and rawHeight > NUMERIC_MIN
+        else NUMERIC_MIN
+    )
+    fourcc: str = (
+        decodeFourcc(int(rawFourcc))
+        if math.isfinite(rawFourcc) and rawFourcc > NUMERIC_MIN
+        else FOURCC_DEFAULT
+    )
+    return (width, height, fourcc)
+
+
+## @brief 逐行替换 config.ini 指定键值并保留原注释与行序；缺键时补到对应节末尾
+#  @param lines 原始文件行（含行尾）
+#  @param updates 键为 "节.键"，值为写入文本
+#  @return 更新后的文件行
+def rewriteConfigLines(lines: list[str], updates: dict[str, str]) -> list[str]:
+    text: str = "".join(lines)
+    newline: str = "\r\n" if "\r\n" in text else "\n"
+    section: str = ""
+    sectionRanges: dict[str, tuple[int, int]] = {}
+    sectionStarts: dict[str, int] = {}
+    rewritten: list[str] = []
+    seen: set[str] = set()
+    for lineIndex, line in enumerate(lines):
+        body: str = line.rstrip("\r\n")
+        suffix: str = line[len(body):]
+        sectionMatch: re.Match[str] | None = CONFIG_SECTION_PATTERN.match(body)
+        if sectionMatch is not None:
+            if section and section not in sectionRanges:
+                sectionRanges[section] = (sectionStarts[section], lineIndex)
+            section = sectionMatch.group(INDEX_STEP)
+            sectionStarts[section] = lineIndex
+        replaced: bool = False
+        for compoundKey, value in updates.items():
+            updateSection, key = compoundKey.split(".", INDEX_STEP)
+            if updateSection != section:
+                continue
+            pattern: re.Pattern[str] = re.compile(
+                CONFIG_LINE_PATTERN.format(re.escape(key))
+            )
+            match: re.Match[str] | None = pattern.match(body)
+            if match is None:
+                continue
+            prefix: str = match.group(INDEX_STEP)
+            if not prefix.endswith(" "):
+                prefix = f"{prefix} "
+            comment: str = match.group(ARRAY_THIRD_INDEX)
+            if comment and not comment.startswith(" "):
+                comment = f" {comment}"
+            rewritten.append(f"{prefix}{value}{comment}{suffix}")
+            seen.add(compoundKey)
+            replaced = True
+            break
+        if not replaced:
+            rewritten.append(line)
+    if section and section not in sectionRanges:
+        sectionRanges[section] = (sectionStarts[section], len(lines))
+    insertions: dict[int, list[str]] = {}
+    for compoundKey, value in updates.items():
+        if compoundKey in seen:
+            continue
+        updateSection, key = compoundKey.split(".", INDEX_STEP)
+        insertionLine: str = f"{key} = {value}{newline}"
+        if updateSection in sectionRanges:
+            insertionIndex: int = sectionRanges[updateSection][ARRAY_SECOND_INDEX]
+        else:
+            insertionIndex = len(lines)
+            insertions.setdefault(insertionIndex, []).append(
+                f"[{updateSection}]{newline}"
+            )
+        insertions.setdefault(insertionIndex, []).append(insertionLine)
+    result: list[str] = []
+    for lineIndex, line in enumerate(rewritten):
+        for extra in insertions.get(lineIndex, []):
+            result.append(extra)
+        result.append(line)
+    for extra in insertions.get(len(rewritten), []):
+        result.append(extra)
+    return result
+
+
+## @brief 备份并写回 config.ini；写后重新读回确认每一项值一致
+#  @param configPath 配置文件路径
+#  @param updates 键为 "节.键"，值为写入文本
+#  @raises EdgeError 备份、写盘或回读校验失败时抛出
+def writeConfigValues(configPath: Path, updates: dict[str, str]) -> None:
+    if not updates:
+        return
+    backupPath: Path = configPath.with_name(configPath.name + CONFIG_BACKUP_SUFFIX)
+    try:
+        shutil.copy2(configPath, backupPath)
+        originalLines: list[str] = configPath.read_text(
+            encoding=CONFIG_ENCODING
+        ).splitlines(keepends=True)
+        configPath.write_text(
+            "".join(rewriteConfigLines(originalLines, updates)), encoding=CONFIG_ENCODING
+        )
+    except OSError as error:
+        raise EdgeError(ErrorCode.CONFIG, f"config.ini 写回失败：{error}") from error
+    verifyConfigValues(configPath, updates)
+
+
+## @brief 写后回读校验：用支持行内注释的 ConfigParser 逐项比对
+#  @param configPath 配置文件路径
+#  @param updates 键为 "节.键"，值为期望文本
+#  @raises EdgeError 任一项回读不一致时抛出
+def verifyConfigValues(configPath: Path, updates: dict[str, str]) -> None:
+    parser = configparser.ConfigParser(inline_comment_prefixes=("#", ";"))
+    if not parser.read(configPath, encoding=CONFIG_ENCODING):
+        raise EdgeError(ErrorCode.CONFIG, f"config.ini 回读失败：{configPath}")
+    for compoundKey, expected in updates.items():
+        section, key = compoundKey.split(".", INDEX_STEP)
+        actual: str | None = parser.get(section, key, fallback=None)
+        if actual is None or actual.strip() != expected.strip():
+            raise EdgeError(
+                ErrorCode.CONFIG,
+                f"config.ini 回读校验失败：{section}.{key} 期望 {expected!r}，实得 {actual!r}",
+            )
 
 
 ## @brief 读取一帧图像
@@ -417,17 +888,22 @@ def normalizeRange(minValue: int, maxValue: int, upperBound: int) -> tuple[int, 
 #  @param hsvFrame 当前帧 HSV 图
 #  @param cx 圆心 X
 #  @param cy 圆心 Y
+#  @param sampleRadius 采样邻域半径（来自 config.ini 的 sample_radius）
 #  @return （H 中值, S 中值, V 中值）
 #  @raises EdgeError 圆心越界或邻域为空时抛出
-def sampleMedianHsv(hsvFrame: np.ndarray, cx: int, cy: int) -> tuple[int, int, int]:
+def sampleMedianHsv(hsvFrame: np.ndarray, cx: int, cy: int,
+                    sampleRadius: int = RING_SAMPLE_RADIUS) -> tuple[int, int, int]:
     height: int = int(hsvFrame.shape[ARRAY_FIRST_INDEX])
     width: int = int(hsvFrame.shape[ARRAY_SECOND_INDEX])
     if cx < NUMERIC_MIN or cx >= width or cy < NUMERIC_MIN or cy >= height:
         raise EdgeError(ErrorCode.CONFIG, f"采样点越界：({cx}, {cy})")
-    x1: int = max(NUMERIC_MIN, cx - RING_SAMPLE_RADIUS)
-    y1: int = max(NUMERIC_MIN, cy - RING_SAMPLE_RADIUS)
-    x2: int = min(width - PIXEL_SPAN, cx + RING_SAMPLE_RADIUS)
-    y2: int = min(height - PIXEL_SPAN, cy + RING_SAMPLE_RADIUS)
+    safeRadius: int = parseFiniteInt(
+        str(sampleRadius), RING_SAMPLE_RADIUS, NUMERIC_MIN, RING_PARAM_MAX
+    )
+    x1: int = max(NUMERIC_MIN, cx - safeRadius)
+    y1: int = max(NUMERIC_MIN, cy - safeRadius)
+    x2: int = min(width - PIXEL_SPAN, cx + safeRadius)
+    y2: int = min(height - PIXEL_SPAN, cy + safeRadius)
     patch: np.ndarray = hsvFrame[y1:y2 + PIXEL_SPAN, x1:x2 + PIXEL_SPAN]
     if patch.size == NUMERIC_MIN:
         raise EdgeError(ErrorCode.CONFIG, "采样邻域为空")
@@ -691,25 +1167,38 @@ class CalibrationApp(tk.Tk):
     def __init__(self, configPath: Path) -> None:
         super().__init__()
         self._configPath: Path = configPath
-        self._cameraIndices: list[int]
-        self._frameWidth: int
-        self._frameHeight: int
-        self._cameraIndices, self._frameWidth, self._frameHeight = readCameraSettings(
+        self._cameraSettings: CameraSettings = readCameraSettings(configPath)
+        self._cameraIndices: list[int] = self._cameraSettings.cameraIndices
+        self._frameWidth: int = self._cameraSettings.frameWidth
+        self._frameHeight: int = self._cameraSettings.frameHeight
+        self._cameraProfiles: dict[int, CameraProfile] = dict(
+            self._cameraSettings.profiles
+        )
+        self._calibrationSettings: CalibrationSettings = readCalibrationSettings(
             configPath
         )
         self._capture: Any | None = None
+        self._openCameraIndex: int | None = None
         self._currentFrame: np.ndarray | None = None
         self._hsvFrame: np.ndarray | None = None
         self._photoImage: ImageTk.PhotoImage | None = None
         self._maskPhoto: ImageTk.PhotoImage | None = None
         self._displayScale: float = DISPLAY_SCALE_MAX
+        self._userZoomed: bool = False
+        self._displayWidth: int = MAX_DISPLAY_WIDTH
+        self._displayHeight: int = MAX_DISPLAY_HEIGHT
+        self._referenceWidth: int = DEFAULT_REFERENCE_WIDTH
+        self._referenceHeight: int = DEFAULT_REFERENCE_HEIGHT
         self._mode: str = MODE_ROI
         self._roi: tuple[int, int, int, int] | None = None
         self._rings: list[RingPoint] = []
         self._dragStart: tuple[int, int] | None = None
         self._dragCurrent: tuple[int, int] | None = None
         self._lastRingPoint: tuple[int, int] | None = None
+        self._panStart: tuple[int, int] | None = None
         self._calibrationRows: list[CalibrationRow] = []
+        self._positionEntries: list[PositionEntry] = []
+        self._selectedRowPosition: str | None = None
         self._warnedProductionStopped: bool = False
         self._updatingColorInputs: bool = False
         self._selectedColorCode: int = COLOR_CODE_MIN
@@ -723,11 +1212,37 @@ class CalibrationApp(tk.Tk):
         self._statusVar: tk.StringVar = tk.StringVar(value=PRODUCTION_WARNING)
         self._modeVar: tk.StringVar = tk.StringVar(value=MODE_LABEL_ROI)
         self._positionVar: tk.StringVar = tk.StringVar(value=DEFAULT_POSITION)
+        self._zoomVar: tk.StringVar = tk.StringVar(value=self._formatZoomLabel())
+        self._ringRadiusVar: tk.StringVar = tk.StringVar(
+            value=str(self._calibrationSettings.ringRadius)
+        )
+        self._sampleRadiusVar: tk.StringVar = tk.StringVar(
+            value=str(self._calibrationSettings.sampleRadius)
+        )
+        self._minRingDistanceVar: tk.StringVar = tk.StringVar(
+            value=str(self._calibrationSettings.minRingDistance)
+        )
+        self._markerMinRadiusVar: tk.StringVar = tk.StringVar(
+            value=str(self._calibrationSettings.markerMinRadius)
+        )
+        self._lensWidthVar: tk.StringVar = tk.StringVar(value=str(NUMERIC_MIN))
+        self._lensHeightVar: tk.StringVar = tk.StringVar(value=str(NUMERIC_MIN))
+        self._lensFocusVar: tk.StringVar = tk.StringVar(value=str(FOCUS_POSITION_MIN))
+        self._lensZoomVar: tk.StringVar = tk.StringVar(value=str(ZOOM_POSITION_MIN))
+        self._lensFourccVar: tk.StringVar = tk.StringVar(value=FOURCC_DEFAULT)
+        self._positionFilterVar: tk.StringVar = tk.StringVar(value=ALL_CAMERA_LABEL)
         self.title(f"色环标定软件 e3（只读 {configPath.name}）")
         self.geometry(f"{WINDOW_WIDTH}x{WINDOW_HEIGHT}")
         self._buildLayout()
+        self._loadPositionList()
+        self._syncLensInputs(CAMERA_MIN)
         self.protocol("WM_DELETE_WINDOW", self._onClose)
         self.after(FRAME_LOOP_MS, self._updateFrame)
+
+    ## @brief 格式化缩放比例标签文本
+    #  @return 缩放比例文本
+    def _formatZoomLabel(self) -> str:
+        return f"缩放比例 {self._displayScale:.{ZOOM_LABEL_DIGITS}f}:1"
 
     ## @brief 搭建整体布局
     def _buildLayout(self) -> None:
@@ -747,7 +1262,10 @@ class CalibrationApp(tk.Tk):
         rightFrame: ttk.Frame = ttk.Frame(bodyFrame)
         rightFrame.pack(side=tk.RIGHT, fill=tk.Y, padx=PADDING)
         self._buildCameraPanel(leftFrame)
+        self._buildPositionPanel(leftFrame)
         self._buildCanvasPanel(leftFrame)
+        self._buildLensPanel(rightFrame)
+        self._buildParamPanel(rightFrame)
         self._buildControlPanel(rightFrame)
         self._buildColorPanel(rightFrame)
         ttk.Label(
@@ -770,6 +1288,7 @@ class CalibrationApp(tk.Tk):
         )
         self._cameraCombo.current(DEFAULT_CAMERA_SELECTION_INDEX)
         self._cameraCombo.pack(side=tk.LEFT, padx=PADDING)
+        self._cameraCombo.bind("<<ComboboxSelected>>", self._onCameraSelected)
         ttk.Button(
             cameraFrame, text="打开相机", command=self._openCamera
         ).pack(side=tk.LEFT, padx=PADDING)
@@ -778,26 +1297,152 @@ class CalibrationApp(tk.Tk):
         ).pack(side=tk.LEFT, padx=PADDING)
         ttk.Label(
             cameraFrame,
-            text=f"配置映射：{self._cameraIndices}；采集档：{self._frameWidth}x{self._frameHeight}（0=驱动默认）",
+            text=f"配置映射：{self._cameraIndices}；全局回退档：{self._frameWidth}x{self._frameHeight}（0=驱动默认）",
         ).pack(side=tk.LEFT, padx=PADDING)
 
-    ## @brief 搭建主画面区
+    ## @brief 搭建货位清单区（mapping.xml 驱动，按几何归属镜头分组）
+    #  @param parent 父容器
+    def _buildPositionPanel(self, parent: ttk.Frame) -> None:
+        positionFrame: ttk.LabelFrame = ttk.LabelFrame(
+            parent, text="货位清单（mapping.xml 驱动）", padding=PADDING
+        )
+        positionFrame.pack(fill=tk.X)
+        filterRow: ttk.Frame = ttk.Frame(positionFrame)
+        filterRow.pack(fill=tk.X)
+        ttk.Label(filterRow, text="镜头分组").pack(side=tk.LEFT, padx=PADDING)
+        cameraLabels: list[str] = [
+            ALL_CAMERA_LABEL, UNASSIGNED_CAMERA_LABEL,
+            *[f"CAM{index}" for index in DEFAULT_CAMERA_INDICES],
+        ]
+        self._positionFilterCombo: ttk.Combobox = ttk.Combobox(
+            filterRow, values=cameraLabels, state="readonly", width=COMBO_WIDTH
+        )
+        self._positionFilterCombo.current(DEFAULT_CAMERA_SELECTION_INDEX)
+        self._positionFilterCombo.pack(side=tk.LEFT, padx=PADDING)
+        self._positionFilterCombo.bind("<<ComboboxSelected>>", self._onPositionFilterChanged)
+        ttk.Button(
+            filterRow, text="刷新清单", command=self._loadPositionList
+        ).pack(side=tk.LEFT, padx=PADDING)
+        treeFrame: ttk.Frame = ttk.Frame(positionFrame)
+        treeFrame.pack(fill=tk.X)
+        self._positionTree: ttk.Treeview = ttk.Treeview(
+            treeFrame, columns=POSITION_COLUMNS, show="headings", height=POSITION_TREE_HEIGHT,
+        )
+        for columnName, columnWidth in zip(POSITION_COLUMNS, POSITION_COLUMN_WIDTHS):
+            self._positionTree.heading(columnName, text=columnName)
+            self._positionTree.column(columnName, width=columnWidth, anchor=tk.W)
+        treeScroll: ttk.Scrollbar = ttk.Scrollbar(
+            treeFrame, orient=tk.VERTICAL, command=self._positionTree.yview
+        )
+        self._positionTree.configure(yscrollcommand=treeScroll.set)
+        self._positionTree.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        treeScroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self._positionTree.bind("<<TreeviewSelect>>", self._onPositionSelected)
+
+    ## @brief 搭建主画面区：带滚动条的 Frame+Canvas，尺寸随缩放变化
     #  @param parent 父容器
     def _buildCanvasPanel(self, parent: ttk.Frame) -> None:
         canvasFrame: ttk.LabelFrame = ttk.LabelFrame(
             parent, text="实时画面（单路原图，坐标基准）", padding=PADDING
         )
         canvasFrame.pack(fill=tk.BOTH, expand=True, pady=PADDING)
+        ttk.Label(canvasFrame, text=CANVAS_HINT).pack(fill=tk.X)
+        ttk.Label(canvasFrame, textvariable=self._zoomVar).pack(fill=tk.X)
+        canvasContainer: ttk.Frame = ttk.Frame(canvasFrame)
+        canvasContainer.pack(fill=tk.BOTH, expand=True)
         self._canvas: tk.Canvas = tk.Canvas(
-            canvasFrame,
+            canvasContainer,
             width=MAX_DISPLAY_WIDTH,
             height=MAX_DISPLAY_HEIGHT,
             bg=CANVAS_BG,
+            highlightthickness=0,
         )
-        self._canvas.pack(fill=tk.BOTH, expand=True)
+        self._canvasScrollX: ttk.Scrollbar = ttk.Scrollbar(
+            canvasContainer, orient=tk.HORIZONTAL, command=self._canvas.xview
+        )
+        self._canvasScrollY: ttk.Scrollbar = ttk.Scrollbar(
+            canvasContainer, orient=tk.VERTICAL, command=self._canvas.yview
+        )
+        self._canvas.configure(
+            xscrollcommand=self._canvasScrollX.set,
+            yscrollcommand=self._canvasScrollY.set,
+        )
+        self._canvas.grid(row=0, column=0, sticky=tk.NW)
+        self._canvasScrollX.grid(row=1, column=0, sticky=tk.EW)
+        self._canvasScrollY.grid(row=0, column=1, sticky=tk.NS)
+        canvasContainer.grid_rowconfigure(INDEX_STEP, weight=NUMERIC_MIN)
+        canvasContainer.grid_columnconfigure(INDEX_STEP, weight=INDEX_STEP)
         self._canvas.bind("<ButtonPress-1>", self._onMouseDown)
         self._canvas.bind("<B1-Motion>", self._onMouseMove)
         self._canvas.bind("<ButtonRelease-1>", self._onMouseUp)
+        self._canvas.bind("<ButtonPress-3>", self._onPanStart)
+        self._canvas.bind("<B3-Motion>", self._onPanMove)
+        self._canvas.bind("<ButtonRelease-3>", self._onPanEnd)
+        self._canvas.bind("<MouseWheel>", self._onMouseWheel)
+        self._canvas.bind("<Button-4>", self._onMouseWheel)
+        self._canvas.bind("<Button-5>", self._onMouseWheel)
+
+    ## @brief 搭建镜头配置区：逐路分辨率/FOURCC 与定焦/变焦
+    #  @param parent 父容器
+    def _buildLensPanel(self, parent: ttk.Frame) -> None:
+        lensFrame: ttk.LabelFrame = ttk.LabelFrame(
+            parent, text="镜头配置（逐路）", padding=PADDING
+        )
+        lensFrame.pack(fill=tk.X)
+        self._lensCameraCombo: ttk.Combobox = ttk.Combobox(
+            lensFrame,
+            values=[str(index) for index in DEFAULT_CAMERA_INDICES],
+            state="readonly",
+            width=COMBO_WIDTH,
+        )
+        self._lensCameraCombo.current(DEFAULT_CAMERA_SELECTION_INDEX)
+        self._lensCameraCombo.pack(fill=tk.X)
+        self._lensCameraCombo.bind("<<ComboboxSelected>>", self._onLensCameraSelected)
+        for labelText, variable in (
+            ("宽（0=回退全局）", self._lensWidthVar),
+            ("高（0=回退全局）", self._lensHeightVar),
+            ("焦点 0~125", self._lensFocusVar),
+            ("变焦 0~1020", self._lensZoomVar),
+        ):
+            ttk.Label(lensFrame, text=labelText).pack(fill=tk.X)
+            ttk.Entry(lensFrame, textvariable=variable, width=ENTRY_WIDTH).pack(fill=tk.X)
+        ttk.Label(lensFrame, text="FOURCC（4K 需 MJPG）").pack(fill=tk.X)
+        self._lensFourccCombo: ttk.Combobox = ttk.Combobox(
+            lensFrame, values=FOURCC_OPTIONS, state="readonly", width=COMBO_WIDTH
+        )
+        self._lensFourccCombo.current(DEFAULT_CAMERA_SELECTION_INDEX)
+        self._lensFourccCombo.pack(fill=tk.X)
+        ttk.Button(
+            lensFrame, text="应用到预览", command=self._applyLensToPreview
+        ).pack(fill=tk.X, pady=PADDING)
+        ttk.Button(
+            lensFrame, text="保存到配置", command=self._saveCameraConfig
+        ).pack(fill=tk.X, pady=PADDING)
+        ttk.Label(
+            lensFrame,
+            text="实测档位：640x480 / 1280x720 / 1920x1080 / 2592x1944 / 3840x2160",
+            wraplength=STATUS_WRAP_LENGTH,
+        ).pack(fill=tk.X)
+
+    ## @brief 搭建标定参数区：圆心半径/采样半径/最小间距/标记最小半径
+    #  @param parent 父容器
+    def _buildParamPanel(self, parent: ttk.Frame) -> None:
+        paramFrame: ttk.LabelFrame = ttk.LabelFrame(
+            parent, text="标定参数（圆心小、图大）", padding=PADDING
+        )
+        paramFrame.pack(fill=tk.X)
+        paramFields: tuple[tuple[str, tk.StringVar], ...] = (
+            ("圆心半径 ring_radius", self._ringRadiusVar),
+            ("采样半径 sample_radius", self._sampleRadiusVar),
+            ("最小间距 min_ring_distance", self._minRingDistanceVar),
+            ("标记下限 marker_min_radius", self._markerMinRadiusVar),
+        )
+        for labelText, variable in paramFields:
+            ttk.Label(paramFrame, text=labelText).pack(fill=tk.X)
+            ttk.Entry(paramFrame, textvariable=variable, width=ENTRY_WIDTH).pack(fill=tk.X)
+        ttk.Button(
+            paramFrame, text="应用标定参数", command=self._applyCalibrationParams
+        ).pack(fill=tk.X, pady=PADDING)
 
     ## @brief 搭建标定操作区
     #  @param parent 父容器
@@ -822,7 +1467,13 @@ class CalibrationApp(tk.Tk):
             fill=tk.X
         )
         ttk.Button(
-            controlFrame, text="加入货位清单", command=self._addCurrentRow
+            controlFrame, text="手填货号加入", command=self._addCurrentRow
+        ).pack(fill=tk.X, pady=PADDING)
+        ttk.Button(
+            controlFrame, text="更新该货位", command=self._updateCurrentPosition
+        ).pack(fill=tk.X, pady=PADDING)
+        ttk.Button(
+            controlFrame, text="删除该货位", command=self._deleteCurrentPosition
         ).pack(fill=tk.X, pady=PADDING)
         ttk.Button(controlFrame, text="清空当前", command=self._clearCurrent).pack(
             fill=tk.X
@@ -838,6 +1489,9 @@ class CalibrationApp(tk.Tk):
             parent, text="颜色表 0~9 + 10（reserved）", padding=PADDING
         )
         colorFrame.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(
+            colorFrame, text=COLOR_TABLE_HINT, wraplength=STATUS_WRAP_LENGTH
+        ).pack(fill=tk.X)
         self._colorListbox: tk.Listbox = tk.Listbox(
             colorFrame, height=COLOR_CODE_COUNT, exportselection=False
         )
@@ -860,7 +1514,9 @@ class CalibrationApp(tk.Tk):
             self._colorVars[fieldKey].trace_add("write", self._onColorVarChanged)
             self._colorEntryWidgets[fieldKey] = entry
         ttk.Button(
-            colorFrame, text="用最后圆心重采样到选中码", command=self._resampleSelectedCode
+            colorFrame,
+            text="用采样值更新该色号区间",
+            command=self._resampleSelectedCode,
         ).pack(fill=tk.X)
         ttk.Label(colorFrame, text="inRange 掩码预览（当前选中颜色码）").pack(fill=tk.X)
         self._maskCanvas: tk.Canvas = tk.Canvas(
@@ -917,15 +1573,26 @@ class CalibrationApp(tk.Tk):
             )
             return
         deviceIndex: int = self._cameraIndices[cameraIndex - CAMERA_MIN]
+        profile: CameraProfile = self._cameraProfiles[cameraIndex]
         try:
             self._capture = openCamera(
-                deviceIndex, self._frameWidth, self._frameHeight
+                deviceIndex, profile.frameWidth, profile.frameHeight,
+                profile.frameFourcc,
+            )
+            applyFocusZoom(
+                self._capture, profile.focusPosition, profile.zoomPosition
             )
         except EdgeError as error:
             self._setStatus(str(error))
             return
+        self._openCameraIndex = cameraIndex
+        self._displayScale = DISPLAY_SCALE_MAX
+        self._userZoomed = False
+        self._syncLensInputs(cameraIndex)
         self._setStatus(
-            f"已打开 CAM{cameraIndex}（设备索引 {deviceIndex}）；{PRODUCTION_WARNING}"
+            f"已打开 CAM{cameraIndex}（设备索引 {deviceIndex}，"
+            f"档位 {profile.frameWidth}x{profile.frameHeight} {profile.frameFourcc or '默认'}）；"
+            f"{PRODUCTION_WARNING}"
         )
 
     ## @brief 关闭当前相机并释放句柄
@@ -935,6 +1602,7 @@ class CalibrationApp(tk.Tk):
             return
         self._capture.release()
         self._capture = None
+        self._openCameraIndex = None
         self._currentFrame = None
         self._hsvFrame = None
         self._setStatus("相机已关闭")
@@ -952,23 +1620,51 @@ class CalibrationApp(tk.Tk):
                 self._setStatus(str(error))
         self.after(FRAME_LOOP_MS, self._updateFrame)
 
-    ## @brief 把当前帧缩放显示到主画布
+    ## @brief 把当前帧缩放显示到带滚动条的主画布
     #  @param frame 当前 BGR 帧
     def _renderFrameOnCanvas(self, frame: np.ndarray) -> None:
         rgbFrame: np.ndarray = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         image: Image.Image = Image.fromarray(rgbFrame)
+        self._referenceWidth = int(image.width)
+        self._referenceHeight = int(image.height)
+        if not self._userZoomed:
+            self._displayScale = self._fitScale(image.width, image.height)
+        self._applyDisplayedImage(image)
+
+    ## @brief 计算适配窗口的缩放比例（4K 默认缩小到可视窗口）
+    #  @param imageWidth 原图宽
+    #  @param imageHeight 原图高
+    #  @return 适配缩放比例
+    def _fitScale(self, imageWidth: int, imageHeight: int) -> float:
+        safeWidth: int = max(DISPLAY_MIN_SIZE, imageWidth)
+        safeHeight: int = max(DISPLAY_MIN_SIZE, imageHeight)
         scale: float = min(
-            MAX_DISPLAY_WIDTH / image.width,
-            MAX_DISPLAY_HEIGHT / image.height,
+            MAX_DISPLAY_WIDTH / safeWidth,
+            MAX_DISPLAY_HEIGHT / safeHeight,
             DISPLAY_SCALE_MAX,
         )
-        displayWidth: int = max(DISPLAY_MIN_SIZE, int(image.width * scale))
-        displayHeight: int = max(DISPLAY_MIN_SIZE, int(image.height * scale))
+        return max(DISPLAY_SCALE_MIN, min(DISPLAY_SCALE_MAX, scale))
+
+    ## @brief 按当前比例重绘图片并同步滚动区域与标签
+    #  @param image 待显示 PIL 图像
+    def _applyDisplayedImage(self, image: Image.Image) -> None:
+        displayWidth: int = max(
+            DISPLAY_MIN_SIZE, int(image.width * self._displayScale)
+        )
+        displayHeight: int = max(
+            DISPLAY_MIN_SIZE, int(image.height * self._displayScale)
+        )
         resized: Image.Image = image.resize(
             (displayWidth, displayHeight), IMAGE_RESAMPLE_FILTER
         )
-        self._displayScale = scale
+        self._displayWidth = displayWidth
+        self._displayHeight = displayHeight
         self._photoImage = ImageTk.PhotoImage(resized)
+        ## 控件尺寸固定为可视窗口，滚动区设为缩放后整图尺寸，放大后才有有效滚动范围
+        self._canvas.config(width=MAX_DISPLAY_WIDTH, height=MAX_DISPLAY_HEIGHT)
+        self._canvas.configure(
+            scrollregion=(NUMERIC_MIN, NUMERIC_MIN, displayWidth, displayHeight)
+        )
         self._canvas.delete(CANVAS_IMAGE_TAG)
         self._canvas.create_image(
             NUMERIC_MIN,
@@ -977,19 +1673,108 @@ class CalibrationApp(tk.Tk):
             image=self._photoImage,
             tags=CANVAS_IMAGE_TAG,
         )
+        self._zoomVar.set(self._formatZoomLabel())
         self._drawOverlay()
 
-    ## @brief 把画布坐标换算到原图像素坐标
-    #  @param canvasX 画布 X
-    #  @param canvasY 画布 Y
+    ## @brief 未打开相机时按几何基准尺寸显示占位图并叠加已载入货位
+    def _renderPlaceholderFrame(self) -> None:
+        width: int = max(DISPLAY_MIN_SIZE, self._referenceWidth)
+        height: int = max(DISPLAY_MIN_SIZE, self._referenceHeight)
+        placeholder: np.ndarray = np.zeros(
+            (height, width, HSV_CHANNEL_COUNT), dtype=np.uint8
+        )
+        self._renderFrameOnCanvas(placeholder)
+
+    ## @brief 读取当前画布滚动偏移（像素），用 canvasx/canvasy 取真实偏移
+    #  @return （横向偏移, 纵向偏移）
+    def _scrollOffset(self) -> tuple[float, float]:
+        rawX: float = float(self._canvas.canvasx(NUMERIC_MIN))
+        rawY: float = float(self._canvas.canvasy(NUMERIC_MIN))
+        scrollX: float = rawX if math.isfinite(rawX) else SCROLL_MIN
+        scrollY: float = rawY if math.isfinite(rawY) else SCROLL_MIN
+        return (max(scrollX, SCROLL_MIN), max(scrollY, SCROLL_MIN))
+
+    ## @brief 把画布控件坐标按当前缩放与滚动偏移换算到原图像素坐标
+    #  @param canvasX 画布控件 X
+    #  @param canvasY 画布控件 Y
     #  @return （原图 X, 原图 Y）
     def _canvasToImage(self, canvasX: int, canvasY: int) -> tuple[int, int]:
         safeScale: float = (
             self._displayScale
-            if self._displayScale > NUMERIC_MIN
+            if math.isfinite(self._displayScale) and self._displayScale > NUMERIC_MIN
             else DISPLAY_SCALE_MAX
         )
-        return int(canvasX / safeScale), int(canvasY / safeScale)
+        scrollX, scrollY = self._scrollOffset()
+        return (
+            int((canvasX + scrollX) / safeScale),
+            int((canvasY + scrollY) / safeScale),
+        )
+
+    ## @brief 滚轮缩放：以鼠标所在原图点为中心，保持该点在屏幕位置不变
+    #  @param event 画布滚轮事件
+    def _onMouseWheel(self, event: tk.Event[tk.Canvas]) -> None:
+        if self._currentFrame is None:
+            return
+        delta: int = int(getattr(event, "delta", NUMERIC_MIN))
+        button: int = int(getattr(event, "num", NUMERIC_MIN))
+        if delta > NUMERIC_MIN or button == WHEEL_BUTTON_UP:
+            factor: float = ZOOM_IN_FACTOR
+        elif delta < NUMERIC_MIN or button == WHEEL_BUTTON_DOWN:
+            factor = ZOOM_OUT_FACTOR
+        else:
+            return
+        anchor: tuple[int, int] = self._canvasToImage(event.x, event.y)
+        targetScale: float = clamp(
+            self._displayScale * factor, DISPLAY_SCALE_MIN, DISPLAY_SCALE_MAX
+        )
+        if abs(targetScale - self._displayScale) <= POSITION_EPSILON:
+            return
+        self._userZoomed = True
+        self._displayScale = targetScale
+        newWidth: int = max(
+            DISPLAY_MIN_SIZE, int(self._referenceWidth * targetScale)
+        )
+        newHeight: int = max(
+            DISPLAY_MIN_SIZE, int(self._referenceHeight * targetScale)
+        )
+        self._displayWidth = newWidth
+        self._displayHeight = newHeight
+        self._applyDisplayedImage(Image.fromarray(
+            cv2.cvtColor(self._currentFrame, cv2.COLOR_BGR2RGB)
+        ))
+        targetX: float = anchor[ARRAY_FIRST_INDEX] * targetScale - event.x
+        targetY: float = anchor[ARRAY_SECOND_INDEX] * targetScale - event.y
+        self._canvas.xview_moveto(clamp(targetX / newWidth, SCROLL_MIN, SCROLL_MAX))
+        self._canvas.yview_moveto(clamp(targetY / newHeight, SCROLL_MIN, SCROLL_MAX))
+        self._setStatus(f"缩放比例 {self._formatZoomLabel()}")
+
+    ## @brief 右键按下：记录平移起点
+    #  @param event 画布鼠标事件
+    def _onPanStart(self, event: tk.Event[tk.Canvas]) -> None:
+        self._panStart = (int(event.x), int(event.y))
+
+    ## @brief 右键拖动：按位移平移画布
+    #  @param event 画布鼠标事件
+    def _onPanMove(self, event: tk.Event[tk.Canvas]) -> None:
+        if self._panStart is None:
+            return
+        deltaX: int = self._panStart[ARRAY_FIRST_INDEX] - int(event.x)
+        deltaY: int = self._panStart[ARRAY_SECOND_INDEX] - int(event.y)
+        scrollX, scrollY = self._scrollOffset()
+        safeWidth: int = max(DISPLAY_MIN_SIZE, self._displayWidth)
+        safeHeight: int = max(DISPLAY_MIN_SIZE, self._displayHeight)
+        self._canvas.xview_moveto(
+            clamp((scrollX + deltaX) / safeWidth, SCROLL_MIN, SCROLL_MAX)
+        )
+        self._canvas.yview_moveto(
+            clamp((scrollY + deltaY) / safeHeight, SCROLL_MIN, SCROLL_MAX)
+        )
+        self._panStart = (int(event.x), int(event.y))
+
+    ## @brief 右键松开：结束平移
+    #  @param event 画布鼠标事件
+    def _onPanEnd(self, event: tk.Event[tk.Canvas]) -> None:
+        self._panStart = None
 
     ## @brief 把原图像素点换算到画布坐标
     #  @param point 原图像素点
@@ -1024,7 +1809,8 @@ class CalibrationApp(tk.Tk):
         for ring in self._rings:
             centerX, centerY = self._scalePoint((ring.cx, ring.cy))
             radius: int = max(
-                MIN_DISPLAY_RADIUS, int(ring.radius * self._displayScale)
+                self._calibrationSettings.markerMinRadius,
+                int(ring.radius * self._displayScale),
             )
             self._canvas.create_oval(
                 centerX - radius,
@@ -1037,7 +1823,7 @@ class CalibrationApp(tk.Tk):
             )
             self._canvas.create_text(
                 centerX,
-                centerY - radius - OVERLAY_TEXT_OFFSET,
+                centerY - OVERLAY_TEXT_OFFSET,
                 text=str(ring.index),
                 fill=RING_COLOR,
                 tags=CANVAS_OVERLAY_TAG,
@@ -1087,7 +1873,7 @@ class CalibrationApp(tk.Tk):
         self._dragCurrent = None
         self._drawOverlay()
 
-    ## @brief 点选一个色环圆心：校验位置、采样 HSV 并写入对应颜色码
+    ## @brief 点选一个色环圆心：校验位置、采样 HSV 作为建议值（不自动覆盖颜色表）
     #  @param point 原图像素点
     def _onRingClick(self, point: tuple[int, int]) -> None:
         if self._hsvFrame is None or self._roi is None:
@@ -1102,66 +1888,68 @@ class CalibrationApp(tk.Tk):
         cx, cy = point
         for ring in self._rings:
             if (
-                abs(ring.cx - cx) <= MIN_RING_DISTANCE
-                and abs(ring.cy - cy) <= MIN_RING_DISTANCE
+                abs(ring.cx - cx) <= self._calibrationSettings.minRingDistance
+                and abs(ring.cy - cy) <= self._calibrationSettings.minRingDistance
             ):
                 self._setStatus("该位置与已有圆心过近，请换一个点")
                 return
         try:
-            medianHsv: tuple[int, int, int] = sampleMedianHsv(self._hsvFrame, cx, cy)
+            medianHsv: tuple[int, int, int] = sampleMedianHsv(
+                self._hsvFrame, cx, cy, self._calibrationSettings.sampleRadius
+            )
         except EdgeError as error:
             self._setStatus(str(error))
             return
         colorCode: int = len(self._rings) + RING_INDEX_MIN
-        hMin, hMax, sMin, sMax, vMin, vMax = buildColorRange(medianHsv)
         self._rings.append(
             RingPoint(
                 index=len(self._rings) + RING_INDEX_MIN,
                 cx=cx,
                 cy=cy,
-                radius=RING_RADIUS_DEFAULT,
+                radius=self._calibrationSettings.ringRadius,
                 colorCode=colorCode,
+                suggestedHsv=medianHsv,
             )
         )
         self._lastRingPoint = point
-        self._colorEntries[colorCode] = ColorEntry(
-            code=colorCode,
-            hMin=hMin,
-            hMax=hMax,
-            sMin=sMin,
-            sMax=sMax,
-            vMin=vMin,
-            vMax=vMax,
-            isConfigured=True,
-        )
         self._selectedColorCode = colorCode
         self._refreshColorList()
         self._refreshColorInputs()
         self._refreshMaskPreview()
         self._drawOverlay()
         self._setStatus(
-            f"色环 {colorCode} 已采样 HSV={medianHsv}，写入颜色码 {colorCode}"
+            f"色环 {colorCode} 采样建议值 HSV={medianHsv}；"
+            "颜色表未改动，确认后点『用采样值更新该色号区间』"
         )
 
-    ## @brief 用最后点选的圆心重采样到当前选中的颜色码
+    ## @brief 人工确认后用选中色号对应色环的采样建议值更新该色号的 HSV 区间
     def _resampleSelectedCode(self) -> None:
-        if self._hsvFrame is None or self._lastRingPoint is None:
-            self._setStatus("请先点选色环圆心")
-            return
         code: int = self._selectedColorCode
         if code == RESERVED_COLOR_CODE:
             self._setStatus("10 号为 reserved，不可采样")
             return
-        try:
-            medianHsv: tuple[int, int, int] = sampleMedianHsv(
-                self._hsvFrame,
-                self._lastRingPoint[ARRAY_FIRST_INDEX],
-                self._lastRingPoint[ARRAY_SECOND_INDEX],
-            )
-        except EdgeError as error:
-            self._setStatus(str(error))
+        if code not in EXPECTED_RING_INDICES:
+            self._setStatus(f"色号 {code} 无对应色环，仅 1~{RING_COUNT} 号有采样建议")
+            return
+        ## 色号 1~5 对应环序号 1~5，只取当前编辑行该环的建议值，不读最后点选点
+        targetRing: RingPoint | None = next(
+            (ring for ring in self._rings if ring.index == code), None
+        )
+        medianHsv: tuple[int, int, int] | None = (
+            targetRing.suggestedHsv if targetRing is not None else None
+        )
+        if medianHsv is None:
+            self._setStatus("该环尚无采样值，请先点选圆心")
             return
         hMin, hMax, sMin, sMax, vMin, vMax = buildColorRange(medianHsv)
+        accepted: bool = messagebox.askyesno(
+            "采样值确认",
+            f"色号 {code} 建议区间：H[{hMin},{hMax}] S[{sMin},{sMax}] V[{vMin},{vMax}]。\n"
+            f"颜色表为全局 10 色色卡，确认后所有货位共用，是否覆盖当前区间？",
+        )
+        if not accepted:
+            self._setStatus(f"已取消，色号 {code} 区间保持手调值")
+            return
         self._colorEntries[code] = ColorEntry(
             code=code,
             hMin=hMin,
@@ -1172,13 +1960,12 @@ class CalibrationApp(tk.Tk):
             vMax=vMax,
             isConfigured=True,
         )
-        for ring in self._rings:
-            if (ring.cx, ring.cy) == self._lastRingPoint:
-                ring.colorCode = code
+        if targetRing is not None:
+            targetRing.colorCode = code
         self._refreshColorList()
         self._refreshColorInputs()
         self._refreshMaskPreview()
-        self._setStatus(f"最后圆心已重采样到颜色码 {code}，HSV={medianHsv}")
+        self._setStatus(f"色号 {code} 已按采样建议值更新，HSV={medianHsv}")
 
     ## @brief 生成颜色表条目显示文本
     #  @param entry 颜色条目
@@ -1315,8 +2102,6 @@ class CalibrationApp(tk.Tk):
             raise EdgeError(
                 ErrorCode.CONFIG, f"需要 {RING_COUNT} 个色环圆心，当前 {len(self._rings)} 个"
             )
-        if self._currentFrame is None:
-            raise EdgeError(ErrorCode.CONFIG, "请先打开相机取一帧作为坐标基准")
         cameraIndex: int = int(self._cameraCombo.get())
         if cameraIndex < CAMERA_MIN or cameraIndex > len(self._cameraIndices):
             raise EdgeError(
@@ -1330,8 +2115,8 @@ class CalibrationApp(tk.Tk):
             position=normalizePosition(self._positionVar.get()),
             roi=self._roi,
             rings=list(self._rings),
-            referenceWidth=int(self._currentFrame.shape[ARRAY_SECOND_INDEX]),
-            referenceHeight=int(self._currentFrame.shape[ARRAY_FIRST_INDEX]),
+            referenceWidth=self._referenceWidth,
+            referenceHeight=self._referenceHeight,
         )
 
     ## @brief 把当前货位标定结果加入待导出清单
@@ -1342,6 +2127,8 @@ class CalibrationApp(tk.Tk):
             messagebox.showerror("加入清单失败", str(error))
             return
         self._calibrationRows.append(row)
+        self._selectedRowPosition = row.position
+        self._refreshPositionTree()
         self._setStatus(
             f"已加入货位 {row.position}，当前清单 {len(self._calibrationRows)} 条"
         )
@@ -1353,9 +2140,408 @@ class CalibrationApp(tk.Tk):
         self._dragStart = None
         self._dragCurrent = None
         self._lastRingPoint = None
+        self._selectedRowPosition = None
         self._setMode(MODE_ROI)
-        self._drawOverlay()
+        if self._currentFrame is None:
+            self._renderPlaceholderFrame()
+        else:
+            self._drawOverlay()
         self._setStatus("当前 ROI 与色环已清空，已加入的清单不受影响")
+
+
+    ## @brief 启动时读取 geometry.xml 已有的货位标定行
+    #  @return 已标定行列表；几何文件缺失或非法时返回空列表
+    def _loadGeometryRows(self) -> list[CalibrationRow]:
+        try:
+            geometry = RingGeometryLoader().load(str(GEOMETRY_PATH))
+        except (EdgeError, OSError):
+            return []
+        mappingCodes: dict[str, tuple[int, ...]] = {}
+        try:
+            mapping = MappingLoader().load(str(MAPPING_PATH))
+            mappingCodes = {
+                item.position: item.colorCodes for item in mapping.items
+            }
+        except EdgeError:
+            pass
+        rows: list[CalibrationRow] = []
+        for camera in geometry.cameras:
+            for position in camera.positions:
+                codes: tuple[int, ...] = mappingCodes.get(
+                    position.position,
+                    tuple(range(COLOR_CODE_MIN, COLOR_CODE_MIN + RING_COUNT)),
+                )
+                rings: list[RingPoint] = []
+                for ring in position.rings:
+                    codeIndex: int = int(ring.index) - RING_INDEX_MIN
+                    rings.append(
+                        RingPoint(
+                            index=int(ring.index),
+                            cx=int(ring.cx),
+                            cy=int(ring.cy),
+                            radius=int(ring.radius),
+                            colorCode=(
+                                codes[codeIndex]
+                                if codeIndex < len(codes)
+                                else COLOR_CODE_MIN
+                            ),
+                        )
+                    )
+                rows.append(
+                    CalibrationRow(
+                        cameraIndex=camera.cameraIndex,
+                        deviceIndex=camera.cameraIndex,
+                        position=position.position,
+                        roi=(
+                            position.roiX1, position.roiY1,
+                            position.roiX2, position.roiY2,
+                        ),
+                        rings=rings,
+                        referenceWidth=geometry.referenceWidth,
+                        referenceHeight=geometry.referenceHeight,
+                    )
+                )
+        return rows
+
+    ## @brief 启动时用 MappingLoader 读 position→toolId，并按几何归属镜头分组
+    def _loadPositionList(self) -> None:
+        mappingItems: tuple[MappingItem, ...] = ()
+        try:
+            mappingItems = MappingLoader().load(str(MAPPING_PATH)).items
+        except EdgeError as error:
+            self._setStatus(f"映射表读取失败，货位清单为空：{error}")
+        geometryRows: list[CalibrationRow] = self._loadGeometryRows()
+        if geometryRows:
+            self._calibrationRows = geometryRows
+            firstRow: CalibrationRow = geometryRows[ARRAY_FIRST_INDEX]
+            self._referenceWidth = firstRow.referenceWidth
+            self._referenceHeight = firstRow.referenceHeight
+        cameraByPosition: dict[str, int] = {
+            row.position: row.cameraIndex for row in self._calibrationRows
+        }
+        self._positionEntries = [
+            PositionEntry(
+                position=item.position,
+                toolId=item.toolId,
+                cameraIndex=cameraByPosition.get(item.position),
+            )
+            for item in mappingItems
+        ]
+        knownPositions: set[str] = {
+            entry.position for entry in self._positionEntries
+        }
+        for row in self._calibrationRows:
+            if row.position not in knownPositions:
+                self._positionEntries.append(
+                    PositionEntry(
+                        position=row.position, toolId="", cameraIndex=row.cameraIndex
+                    )
+                )
+                knownPositions.add(row.position)
+        self._refreshPositionTree()
+        if self._currentFrame is None:
+            self._renderPlaceholderFrame()
+
+    ## @brief 按镜头筛选并刷新货位清单 Treeview
+    def _refreshPositionTree(self) -> None:
+        self._positionTree.delete(*self._positionTree.get_children())
+        filterLabel: str = self._positionFilterCombo.get()
+        selectedCamera: int | None = None
+        if filterLabel not in (ALL_CAMERA_LABEL, UNASSIGNED_CAMERA_LABEL):
+            selectedCamera = parseFiniteInt(
+                filterLabel[len("CAM"):], NUMERIC_MIN, CAMERA_MIN, CAMERA_MAX
+            )
+        calibrated: set[str] = {row.position for row in self._calibrationRows}
+        for entry in self._positionEntries:
+            if filterLabel == UNASSIGNED_CAMERA_LABEL and entry.cameraIndex is not None:
+                continue
+            if selectedCamera is not None and entry.cameraIndex != selectedCamera:
+                continue
+            self._positionTree.insert(
+                "", tk.END,
+                values=(
+                    entry.position,
+                    entry.toolId,
+                    CALIBRATED_YES if entry.position in calibrated else CALIBRATED_NO,
+                ),
+            )
+
+    ## @brief 镜头分组筛选变化
+    #  @param event Combobox 选择事件
+    def _onPositionFilterChanged(self, event: tk.Event[ttk.Combobox]) -> None:
+        self._refreshPositionTree()
+
+    ## @brief 选中货位：载入已有 ROI/5 圆心到画面与输入框
+    #  @param event Treeview 选择事件
+    def _onPositionSelected(self, event: tk.Event[ttk.Treeview]) -> None:
+        selection: tuple[str, ...] = self._positionTree.selection()
+        if not selection:
+            return
+        values: tuple[str, ...] = tuple(
+            self._positionTree.item(selection[ARRAY_FIRST_INDEX], "values")
+        )
+        position: str = str(values[ARRAY_FIRST_INDEX])
+        self._positionVar.set(position)
+        row: CalibrationRow | None = next(
+            (item for item in self._calibrationRows if item.position == position), None
+        )
+        if row is None:
+            self._selectedRowPosition = None
+            self._setStatus(
+                f"货位 {position} 尚未标定，可框选 ROI 后点『更新该货位』"
+            )
+            return
+        self._selectedRowPosition = position
+        self._roi = row.roi
+        self._rings = [
+            RingPoint(
+                index=ring.index, cx=ring.cx, cy=ring.cy, radius=ring.radius,
+                colorCode=ring.colorCode, suggestedHsv=ring.suggestedHsv,
+            )
+            for ring in row.rings
+        ]
+        self._referenceWidth = row.referenceWidth
+        self._referenceHeight = row.referenceHeight
+        self._dragStart = None
+        self._dragCurrent = None
+        self._lastRingPoint = None
+        if row.cameraIndex in self._cameraProfiles:
+            self._cameraCombo.set(str(row.cameraIndex))
+            self._syncLensInputs(row.cameraIndex)
+        if self._currentFrame is None:
+            self._renderPlaceholderFrame()
+        else:
+            self._drawOverlay()
+        self._setStatus(
+            f"已载入货位 {position}：ROI={row.roi}，"
+            f"圆心 {len(row.rings)} 个，可编辑后『更新该货位』"
+        )
+
+    ## @brief 用当前 ROI/圆心新增或覆盖选中货位
+    def _updateCurrentPosition(self) -> None:
+        try:
+            row: CalibrationRow = self._buildCurrentRow()
+        except EdgeError as error:
+            messagebox.showerror("更新货位失败", str(error))
+            return
+        replaced: bool = False
+        for index, existing in enumerate(self._calibrationRows):
+            if existing.position == row.position:
+                self._calibrationRows[index] = row
+                replaced = True
+                break
+        if not replaced:
+            self._calibrationRows.append(row)
+        self._selectedRowPosition = row.position
+        self._refreshPositionTree()
+        actionLabel: str = "更新" if replaced else "新增"
+        self._setStatus(
+            f"货位 {row.position} 已{actionLabel}，"
+            f"当前清单 {len(self._calibrationRows)} 条"
+        )
+
+    ## @brief 删除当前货位及其 ROI/圆心记录
+    def _deleteCurrentPosition(self) -> None:
+        try:
+            position: str = normalizePosition(self._positionVar.get())
+        except EdgeError as error:
+            messagebox.showerror("删除货位失败", str(error))
+            return
+        remaining: list[CalibrationRow] = [
+            row for row in self._calibrationRows if row.position != position
+        ]
+        if len(remaining) == len(self._calibrationRows):
+            self._setStatus(f"货位 {position} 不在清单中，无需删除")
+            return
+        self._calibrationRows = remaining
+        self._refreshPositionTree()
+        self._clearCurrent()
+        self._setStatus(f"货位 {position} 已删除，当前清单 {len(self._calibrationRows)} 条")
+
+    ## @brief 把逐路镜头配置同步到镜头配置区输入框
+    #  @param cameraIndex 物理相机路号
+    def _syncLensInputs(self, cameraIndex: int) -> None:
+        profile: CameraProfile | None = self._cameraProfiles.get(cameraIndex)
+        if profile is None:
+            return
+        self._lensWidthVar.set(str(profile.frameWidth))
+        self._lensHeightVar.set(str(profile.frameHeight))
+        self._lensFocusVar.set(str(profile.focusPosition))
+        self._lensZoomVar.set(str(profile.zoomPosition))
+        self._lensFourccCombo.set(profile.frameFourcc or FOURCC_DEFAULT)
+
+    ## @brief 镜头配置路号变化
+    #  @param event Combobox 选择事件
+    def _onLensCameraSelected(self, event: tk.Event[ttk.Combobox]) -> None:
+        self._syncLensInputs(int(self._lensCameraCombo.get()))
+
+    ## @brief 主相机选择变化时同步镜头配置区
+    #  @param event Combobox 选择事件
+    def _onCameraSelected(self, event: tk.Event[ttk.Combobox]) -> None:
+        self._syncLensInputs(int(self._cameraCombo.get()))
+
+    ## @brief 把镜头配置按 CameraDevice 同款顺序应用到当前预览
+    def _applyLensToPreview(self) -> None:
+        cameraIndex: int = int(self._lensCameraCombo.get())
+        width: int = parseFiniteInt(
+            self._lensWidthVar.get(), self._frameWidth, NUMERIC_MIN, FRAME_SIZE_MAX
+        )
+        height: int = parseFiniteInt(
+            self._lensHeightVar.get(), self._frameHeight, NUMERIC_MIN, FRAME_SIZE_MAX
+        )
+        focus: float = parseFiniteFloat(
+            self._lensFocusVar.get(), FOCUS_POSITION_MIN,
+            FOCUS_POSITION_MIN, FOCUS_POSITION_MAX,
+        )
+        zoom: float = parseFiniteFloat(
+            self._lensZoomVar.get(), ZOOM_POSITION_MIN,
+            ZOOM_POSITION_MIN, ZOOM_POSITION_MAX,
+        )
+        fourcc: str = normalizeFourcc(self._lensFourccCombo.get())
+        profile: CameraProfile = CameraProfile(
+            frameWidth=width, frameHeight=height, frameFourcc=fourcc,
+            focusPosition=focus, zoomPosition=zoom,
+        )
+        self._cameraProfiles[cameraIndex] = profile
+        if self._capture is not None and self._openCameraIndex != cameraIndex:
+            self._setStatus("镜头配置路号与已打开相机不一致，请先关闭相机")
+            return
+        if cameraIndex > len(self._cameraIndices):
+            self._setStatus(
+                f"配置 camera_indices 仅 {len(self._cameraIndices)} 路，"
+                f"无法选择第 {cameraIndex} 路"
+            )
+            return
+        if self._capture is None and not self._confirmProductionStopped():
+            return
+        deviceIndex: int = self._cameraIndices[cameraIndex - CAMERA_MIN]
+        ## 切档位先释放旧句柄，再按 CameraDevice 顺序（宽→高→FOURCC）重开，最后下发定焦/变焦
+        if self._capture is not None:
+            self._capture.release()
+            self._capture = None
+        try:
+            self._capture = openCamera(deviceIndex, width, height, fourcc)
+        except EdgeError as error:
+            self._setStatus(str(error))
+            return
+        self._openCameraIndex = cameraIndex
+        self._cameraCombo.set(str(cameraIndex))
+        zoomApplied: bool = applyFocusZoom(self._capture, focus, zoom)
+        try:
+            frame: np.ndarray = readFrame(self._capture)
+        except EdgeError as error:
+            self._setStatus(str(error))
+            return
+        self._currentFrame = frame
+        self._hsvFrame = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+        self._userZoomed = False
+        self._displayScale = DISPLAY_SCALE_MAX
+        self._renderFrameOnCanvas(frame)
+        self._refreshMaskPreview()
+        ## 回读驱动实际档位与首帧尺寸；与请求不符仅提示（驱动取最接近档位属正常），不阻断
+        actualWidth: int
+        actualHeight: int
+        actualFourcc: str
+        actualWidth, actualHeight, actualFourcc = readCaptureProfile(self._capture)
+        frameHeight: int = int(frame.shape[ARRAY_FIRST_INDEX])
+        frameWidth: int = int(frame.shape[ARRAY_SECOND_INDEX])
+        mismatch: bool = (
+            (width > NUMERIC_MIN and actualWidth != width)
+            or (height > NUMERIC_MIN and actualHeight != height)
+            or (fourcc != FOURCC_DEFAULT and normalizeFourcc(actualFourcc) != fourcc)
+        )
+        mismatchHint: str = (
+            "（驱动取最接近档位，实际档位与请求不同）" if mismatch else ""
+        )
+        zoomHint: str = "" if zoomApplied else "（当前图像处理库不支持变焦属性）"
+        self._setStatus(
+            f"CAM{cameraIndex} 已重开 {width}x{height} {fourcc or '默认'}，"
+            f"焦点 {focus:.1f}、变焦 {zoom:.1f}{zoomHint}，"
+            f"实际档位 {actualWidth}x{actualHeight} {actualFourcc or '默认'}，"
+            f"首帧 {frameWidth}x{frameHeight}{mismatchHint}，已重新取帧"
+        )
+
+    ## @brief 把当前 8 路镜头配置与标定参数写回 config.ini（写前备份、写后回读）
+    def _saveCameraConfig(self) -> None:
+        if not messagebox.askyesno(
+            "配置写回确认",
+            f"即将把 8 路分辨率/FOURCC/焦点/变焦与标定参数写入：\n{self._configPath}\n"
+            f"写前备份为 {self._configPath.name}{CONFIG_BACKUP_SUFFIX}，确认继续？",
+        ):
+            self._setStatus("用户取消配置写回")
+            return
+        updates: dict[str, str] = {}
+        for cameraIndex in range(CAMERA_MIN, CAMERA_MAX + 1):
+            profile: CameraProfile = self._cameraProfiles[cameraIndex]
+            updates[f"{USB_SECTION}.{FRAME_WIDTH_KEY_PREFIX}{cameraIndex}"] = str(
+                profile.frameWidth
+            )
+            updates[f"{USB_SECTION}.{FRAME_HEIGHT_KEY_PREFIX}{cameraIndex}"] = str(
+                profile.frameHeight
+            )
+            updates[f"{USB_SECTION}.{FRAME_FOURCC_KEY_PREFIX}{cameraIndex}"] = (
+                profile.frameFourcc
+            )
+        updates[f"{USB_SECTION}.{FOCUS_POSITIONS_KEY}"] = ",".join(
+            f"{self._cameraProfiles[index].focusPosition:.1f}"
+            for index in range(CAMERA_MIN, CAMERA_MAX + 1)
+        )
+        updates[f"{USB_SECTION}.{ZOOM_POSITIONS_KEY}"] = ",".join(
+            f"{self._cameraProfiles[index].zoomPosition:.1f}"
+            for index in range(CAMERA_MIN, CAMERA_MAX + 1)
+        )
+        updates[f"{CALIBRATION_SECTION}.{RING_RADIUS_KEY}"] = str(
+            self._calibrationSettings.ringRadius
+        )
+        updates[f"{CALIBRATION_SECTION}.{SAMPLE_RADIUS_KEY}"] = str(
+            self._calibrationSettings.sampleRadius
+        )
+        updates[f"{CALIBRATION_SECTION}.{MIN_RING_DISTANCE_KEY}"] = str(
+            self._calibrationSettings.minRingDistance
+        )
+        updates[f"{CALIBRATION_SECTION}.{MARKER_MIN_RADIUS_KEY}"] = str(
+            self._calibrationSettings.markerMinRadius
+        )
+        try:
+            writeConfigValues(self._configPath, updates)
+        except EdgeError as error:
+            messagebox.showerror("配置写回失败", str(error))
+            self._setStatus(str(error))
+            return
+        self._setStatus(
+            f"config.ini 写回并回读校验通过（{len(updates)} 项），"
+            f"备份 {self._configPath.name}{CONFIG_BACKUP_SUFFIX}"
+        )
+
+    ## @brief 现场应用标定参数输入框的值
+    def _applyCalibrationParams(self) -> None:
+        self._calibrationSettings = CalibrationSettings(
+            ringRadius=parseFiniteInt(
+                self._ringRadiusVar.get(), RING_RADIUS_DEFAULT,
+                INDEX_STEP, RING_PARAM_MAX,
+            ),
+            sampleRadius=parseFiniteInt(
+                self._sampleRadiusVar.get(), RING_SAMPLE_RADIUS,
+                INDEX_STEP, RING_PARAM_MAX,
+            ),
+            minRingDistance=parseFiniteInt(
+                self._minRingDistanceVar.get(), MIN_RING_DISTANCE,
+                INDEX_STEP, RING_PARAM_MAX,
+            ),
+            markerMinRadius=parseFiniteInt(
+                self._markerMinRadiusVar.get(), MARKER_MIN_RADIUS_DEFAULT,
+                INDEX_STEP, RING_PARAM_MAX,
+            ),
+        )
+        for ring in self._rings:
+            ring.radius = self._calibrationSettings.ringRadius
+        self._drawOverlay()
+        self._setStatus(
+            f"标定参数已应用：圆心 {self._calibrationSettings.ringRadius}、"
+            f"采样 {self._calibrationSettings.sampleRadius}、"
+            f"间距 {self._calibrationSettings.minRingDistance}、"
+            f"标记下限 {self._calibrationSettings.markerMinRadius}"
+        )
 
     ## @brief 导出前弹确认框
     #  @param rowCount 待导出货位数

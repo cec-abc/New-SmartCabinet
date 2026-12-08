@@ -40,7 +40,7 @@ ROI_HEADER: str = (
     "marker_id,confidence,rect_x1,rect_y1,rect_x2,rect_y2"
 )
 ## @brief 含配置键表的手册小节编号
-KEY_SECTIONS: tuple[str, ...] = ("tcp", "log", "usb", "recognition")
+KEY_SECTIONS: tuple[str, ...] = ("tcp", "log", "usb", "recognition", "calibration")
 
 
 ## @brief 用 UTF-8 读出现场配置，返回 键到值 的平铺字典
