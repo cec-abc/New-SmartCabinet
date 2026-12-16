@@ -5,13 +5,14 @@ import configparser
 import math
 import os
 import re
-import shutil
-import tempfile
+import subprocess
 import tkinter as tk
 import tkinter.messagebox as messagebox
 import tkinter.ttk as ttk
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +37,12 @@ EDGE_PACKAGE_PARENT_INDEX: int = 1
 EDGE_PACKAGE_DIR: Path = MODULE_DIR.parents[EDGE_PACKAGE_PARENT_INDEX]
 ## @brief 生产配置目录（本软件只读 config.ini，运行时导出 XML 到此处）
 OUTPUT_DIR: Path = EDGE_PACKAGE_DIR / "config"
+## @brief 拍照存盘目录（edge/output/capture/calibration，与生产采集帧同一根目录下）
+CAPTURE_DIR: Path = EDGE_PACKAGE_DIR / "output" / "capture" / "calibration"
+## @brief 拍照 JPEG 质量（4K 原图保留细节）
+CAPTURE_JPEG_QUALITY: int = 95
+## @brief 拍照文件名时间戳格式（含微秒，避免同秒连拍互相覆盖）
+CAPTURE_TIME_FORMAT: str = "%Y%m%d_%H%M%S_%f"
 ## @brief 默认只读配置路径
 DEFAULT_CONFIG_PATH: Path = OUTPUT_DIR / "config.ini"
 ## @brief 几何标定产物路径
@@ -60,13 +67,13 @@ CAMERA_INDICES_KEY: str = "camera_indices"
 FRAME_WIDTH_KEY: str = "frame_width"
 ## @brief 配置键：全局采集高度（未配置逐路高度的回退）
 FRAME_HEIGHT_KEY: str = "frame_height"
-## @brief 逐路采集宽/高/FOURCC 键名前缀，后接路号 1~8
+## @brief 逐路采集宽/高/FOURCC 键名前缀，后接路号 1~10
 FRAME_WIDTH_KEY_PREFIX: str = "frame_width_"
 FRAME_HEIGHT_KEY_PREFIX: str = "frame_height_"
 FRAME_FOURCC_KEY_PREFIX: str = "frame_fourcc_"
-## @brief 配置键：逐路定焦位置（逗号分隔 8 值，生产口径）
+## @brief 配置键：逐路定焦位置（逗号分隔逐路值，生产口径）
 FOCUS_POSITIONS_KEY: str = "focus_positions"
-## @brief 配置键：逐路变焦位置（逗号分隔 8 值，生产口径）
+## @brief 配置键：逐路变焦位置（逗号分隔逐路值，生产口径）
 ZOOM_POSITIONS_KEY: str = "zoom_positions"
 ## @brief 标定参数配置键：圆心写入半径 / 采样半径 / 最小圆心间距 / 标记最小显示半径
 RING_RADIUS_KEY: str = "ring_radius"
@@ -75,8 +82,6 @@ MIN_RING_DISTANCE_KEY: str = "min_ring_distance"
 MARKER_MIN_RADIUS_KEY: str = "marker_min_radius"
 ## @brief 配置文件编码
 CONFIG_ENCODING: str = "UTF-8"
-## @brief 配置写回备份后缀
-CONFIG_BACKUP_SUFFIX: str = ".bak"
 ## @brief 采集尺寸上限（与几何 loader 坐标上限对齐）
 FRAME_SIZE_MAX: int = 8192
 ## @brief 标定参数上限：圆心半径 / 采样半径 / 最小间距 / 标记半径
@@ -84,10 +89,10 @@ RING_PARAM_MAX: int = 256
 ## @brief 配置行匹配：键名前缀 + 路号 + 等号（保留原注释与顺序）
 CONFIG_LINE_PATTERN: str = r"^(\s*{0}\s*=\s*).*?(\s*(?:[#;].*)?)$"
 
-## @brief 物理相机路号下限（界面选择 1~8）
+## @brief 物理相机路号下限（界面选择 1~10）
 CAMERA_MIN: int = 1
-## @brief 物理相机路号上限（界面选择 1~8）
-CAMERA_MAX: int = 8
+## @brief 物理相机路号上限（界面选择 1~10）
+CAMERA_MAX: int = 10
 ## @brief 默认相机路号列表
 DEFAULT_CAMERA_INDICES: tuple[int, ...] = tuple(range(CAMERA_MIN, CAMERA_MAX + 1))
 ## @brief 下拉框默认选中项下标
@@ -98,14 +103,14 @@ RING_COUNT: int = 5
 RING_INDEX_MIN: int = 1
 ## @brief 预期色环编号集合
 EXPECTED_RING_INDICES: tuple[int, ...] = tuple(range(RING_INDEX_MIN, RING_COUNT + 1))
-## @brief 色环圆心默认半径（圆心小、图大；可被 config.ini 覆盖）
-RING_RADIUS_DEFAULT: int = 3
-## @brief HSV 中值采样邻域半径（可被 config.ini 覆盖）
+## @brief 色环圆心预置半径：远端色环只有个位数像素，取最小可用值 1（圆心小、图大）
+RING_RADIUS_DEFAULT: int = 1
+## @brief HSV 中值采样邻域半径：0=单点、1=3x3，取 1 抗噪且仍覆盖小环
 RING_SAMPLE_RADIUS: int = 1
-## @brief 相邻圆心最小间距（按横纵方向判定；可被 config.ini 覆盖）
-MIN_RING_DISTANCE: int = 6
-## @brief 缩略后圆心最小显示半径（可被 config.ini 覆盖）
-MARKER_MIN_RADIUS_DEFAULT: int = 2
+## @brief 相邻圆心最小间距：远端色环密集，取 2 允许紧挨的两环分别点选
+MIN_RING_DISTANCE: int = 1
+## @brief 缩略后圆心最小显示半径：纯显示，取 1
+MARKER_MIN_RADIUS_DEFAULT: int = 1
 ## @brief 有效 ROI 的最小边长
 MIN_ROI_SIZE: int = 10
 
@@ -146,22 +151,34 @@ POSITION_EPSILON: float = 1e-9
 
 ## @brief 颜色码下限
 COLOR_CODE_MIN: int = 0
-## @brief 颜色码上限（10 号之前可用于标定）
-COLOR_CODE_MAX: int = 9
-## @brief 保留颜色码
+## @brief 实际可用的最大色号：只用0~5六色做编码（红橙黄绿青绿青蓝）
+USABLE_COLOR_MAX: int = 5
+## @brief 保留颜色码（上位机协议约定，保持不变）
 RESERVED_COLOR_CODE: int = 10
-## @brief 颜色码条目总数（0~9 + 10）
-COLOR_CODE_COUNT: int = RESERVED_COLOR_CODE + 1
-## @brief 0~9 号色的导出名称（界面不采集名称，按色号给默认中文名）
+## @brief 有效色号集合：0~5 六色 + 10 号保留空位色（6~9 已不存在）
+VALID_COLOR_CODES: tuple[int, ...] = (0, 1, 2, 3, 4, 5, RESERVED_COLOR_CODE)
+## @brief 未识别色号：仅作识别返回值/状态提示，绝不写入 geometry/mapping
+COLOR_UNRECOGNIZED: int = -1
+## @brief 颜色码条目数（0~5 六色 + 10 reserved）
+COLOR_CODE_COUNT: int = len(VALID_COLOR_CODES)
+## @brief 红色色号：打印红纸实拍H≈176偏粉，支持环形第二段[169,179]
+RED_COLOR_CODE: int = 0
+## @brief 红色环形第二段色相下界
+RED_RING_SECOND_MIN: int = 169
+## @brief 0~5 号色的界面简称
 COLOR_NAMES: tuple[str, ...] = (
-    "红色", "橙色", "黄色", "绿色", "青色", "蓝色", "紫色", "黑色", "白色", "灰色",
+    "红色", "橙色", "黄绿", "绿色", "青绿", "青蓝",
+)
+## @brief 0~5 号色写入 color_palette.xml 的全称，与生产色表 name 一致
+COLOR_EXPORT_NAMES: tuple[str, ...] = (
+    "红色", "橙色", "黄绿色", "绿色", "青绿色", "青蓝色",
 )
 ## @brief 10 号保留空位色的导出名称
 RESERVED_COLOR_NAME: str = "空位色"
-## @brief 0~9 号色的打印用 RGB（与默认名称对应，仅供打印参考）
+## @brief 0~5 号色的打印用 RGB（与色卡 printRgb 对应，仅供打印参考）
 COLOR_PRINT_RGB: tuple[tuple[int, int, int], ...] = (
-    (255, 0, 0), (255, 165, 0), (255, 255, 0), (0, 255, 0), (0, 255, 255),
-    (0, 0, 255), (128, 0, 128), (0, 0, 0), (255, 255, 255), (128, 128, 128),
+    (255, 0, 0), (255, 170, 0), (178, 255, 0), (8, 255, 0), (0, 255, 153),
+    (0, 187, 255),
 )
 ## @brief 10 号保留空位色的打印用 RGB
 RESERVED_PRINT_RGB: tuple[int, int, int] = (255, 255, 255)
@@ -172,6 +189,10 @@ HSV_H_MAX: int = 179
 HSV_SV_MAX: int = 255
 ## @brief 数值下限
 NUMERIC_MIN: int = 0
+## @brief 浮点数值下限
+NUMERIC_MIN_FLOAT: float = 0.0
+## @brief 每秒毫秒数（等待画面稳定用）
+MILLISECONDS_PER_SECOND: float = 1000.0
 ## @brief H 通道采样容差
 H_TOLERANCE: int = 10
 ## @brief S 通道采样容差
@@ -193,26 +214,27 @@ BACKEND_LINUX: str = "CAP_V4L2"
 ## @brief 后端不可用时的兜底值
 BACKEND_FALLBACK: int = 0
 
-## @brief 交互模式：框选 ROI
-MODE_ROI: str = "roi"
-## @brief 交互模式：点选色环圆心
-MODE_RING: str = "ring"
-## @brief 模式提示文案：框选 ROI
-MODE_LABEL_ROI: str = "当前模式：框选 ROI（左键按下-拖动-松开）"
-## @brief 模式提示文案：点选色环圆心
-MODE_LABEL_RING: str = "当前模式：点选色环圆心（左键点选 1~5）"
-## @brief 画布操作提示：缩放与平移
-CANVAS_HINT: str = "滚轮缩放（以鼠标为中心）· 右键拖动平移"
-## @brief 颜色表全局固定 10 色的界面明示
-COLOR_TABLE_HINT: str = "颜色表为全局 10 色色卡，与货位号无关，HSV 区间固定后所有货位共用"
+## @brief 中点计算除数
+CENTER_DIVISOR: int = 2
+## @brief 顶部常驻摘要行前缀：清单路径/已标定数量/色号来源一律显示在这里
+SUMMARY_PREFIX: str = "清单状态"
+## @brief 摘要行文字颜色与字号（醒目但不刺眼）
+SUMMARY_COLOR: str = "#1B5E20"
+SUMMARY_FONT: tuple[str, int, str] = ("Microsoft YaHei", 10, "bold")
+## @brief 高级设置展开/收起按钮文案（半径/尺寸/HSV/镜头配置收纳其中，标注人员默认看不到）
+ADVANCED_SHOW_TEXT: str = "维护参数（标注人员勿动） ▸"
+ADVANCED_HIDE_TEXT: str = "收起维护参数 ▾"
+## @brief 镜头配置折叠按钮文案（默认折叠，点开才看到4K档位/焦点/变焦）
+LENS_SHOW_TEXT: str = "镜头配置（4K/焦点/变焦） ▸"
+LENS_HIDE_TEXT: str = "收起镜头配置 ▾"
 ## @brief 未分配摄像头的货位分组名
 UNASSIGNED_CAMERA_LABEL: str = "未分配"
 ## @brief 货位清单全部镜头筛选项
 ALL_CAMERA_LABEL: str = "全部"
 ## @brief 货位清单列名
-POSITION_COLUMNS: tuple[str, ...] = ("货位号", "工具编号", "是否已标定")
+POSITION_COLUMNS: tuple[str, ...] = ("货位号", "工具编号", "是否已标定", "预制颜色")
 ## @brief 货位清单列宽
-POSITION_COLUMN_WIDTHS: tuple[int, ...] = (100, 130, 90)
+POSITION_COLUMN_WIDTHS: tuple[int, ...] = (100, 130, 90, 220)
 ## @brief 货位清单可见行数
 POSITION_TREE_HEIGHT: int = 8
 ## @brief 标定状态文案
@@ -229,6 +251,8 @@ MASK_DISPLAY_WIDTH: int = 240
 MASK_DISPLAY_HEIGHT: int = 180
 ## @brief 画面刷新周期（毫秒）
 FRAME_LOOP_MS: int = 33
+## @brief 布局完成后测量画布真实尺寸的延迟（毫秒）
+CANVAS_MEASURE_DELAY_MS: int = 120
 ## @brief 窗口宽
 WINDOW_WIDTH: int = 1920
 ## @brief 窗口高
@@ -253,15 +277,6 @@ OVERLAY_TEXT_OFFSET: int = 12
 DISPLAY_SCALE_MAX: float = 16.0
 ## @brief 显示缩放下限（防止缩到 0）
 DISPLAY_SCALE_MIN: float = 0.05
-## @brief 滚轮放大/缩小倍率
-ZOOM_IN_FACTOR: float = 1.25
-ZOOM_OUT_FACTOR: float = 0.8
-## @brief Windows 滚轮一格 delta / Linux 滚轮上下键号
-WHEEL_DELTA_PER_NOTCH: int = 120
-WHEEL_BUTTON_UP: int = 4
-WHEEL_BUTTON_DOWN: int = 5
-## @brief 缩放比例显示小数位
-ZOOM_LABEL_DIGITS: int = 2
 ## @brief 显示尺寸下限
 DISPLAY_MIN_SIZE: int = 1
 ## @brief 滚动位置合法区间
@@ -280,18 +295,34 @@ MASK_BG: str = "#000000"
 ROI_COLOR: str = "#00FF00"
 ## @brief 色环圆心颜色
 RING_COLOR: str = "#FFD700"
+## @brief 采样邻域框颜色（4K 下显示实际采样像素区域）
+SAMPLE_AREA_COLOR: str = "#FF4500"
 ## @brief 拖动中的 ROI 框颜色
 DRAG_COLOR: str = "#00FFFF"
-## @brief 警戒提示颜色
-WARNING_COLOR: str = "#C00000"
 ## @brief 主画布图片标签
 CANVAS_IMAGE_TAG: str = "frameImage"
 ## @brief 主画布叠加层标签
 CANVAS_OVERLAY_TAG: str = "overlay"
-
-## @brief 生产程序停止提示（需求强制明示）
-PRODUCTION_WARNING: str = "标定前请先停止生产程序，避免抢占摄像头"
-
+## @brief 圆心期望色块旁的短标签
+EXPECTED_SWATCH_LABEL: str = "期"
+## @brief 圆心实际色块旁的短标签
+ACTUAL_SWATCH_LABEL: str = "实"
+## @brief 圆心下方期望块与实际块的边长（固定屏幕像素，不随画面缩放）
+SWATCH_SIZE_PX: int = 18
+## @brief 期望块与实际块的上下间距（显示像素）
+SWATCH_GAP_PX: int = 4
+## @brief 未识别色号时实际块的灰色填充
+SWATCH_UNRECOGNIZED_FILL: str = "#808080"
+## @brief 未识别色号时实际块旁的标注文字
+SWATCH_UNRECOGNIZED_TEXT: str = "未识别"
+## @brief 显示用实际色识别的基准半径：半径2取内圈5点十字邻域等权投票，需3/5票同色
+ACTUAL_SAMPLE_RADIUS: int = 2
+## @brief 基准未识别时的补充半径：半径3取内圈9点方块邻域等权投票，需6/9票同色
+ACTUAL_FALLBACK_RADIUS: int = 3
+## @brief 实际色号连续确认帧数，末尾连续一致帧数达标才更新稳定显示值
+ACTUAL_CONFIRM_FRAMES: int = 5
+## @brief 实际色号缓存帧数，保留历史窗口供连续确认判定使用
+ACTUAL_COLOR_CACHE_FRAMES: int = 9
 ## @brief XML 编码
 XML_ENCODING: str = "UTF-8"
 ## @brief XML 缩进
@@ -316,6 +347,8 @@ XML_ROI_NODE: str = "roi"
 XML_RINGS_NODE: str = "rings"
 ## @brief 几何 ring 节点名
 XML_RING_NODE: str = "ring"
+## @brief 几何 ring 期望色号属性名（e1 ring_geometry_loader 约定）
+XML_COLOR_INDEX_ATTR: str = "color_Index"
 ## @brief 颜色节点名
 XML_COLOR_NODE: str = "color"
 ## @brief hsv 子节点名
@@ -337,6 +370,13 @@ ARRAY_THIRD_INDEX: int = 2
 HSV_CHANNEL_COUNT: int = 3
 ## @brief 像素区间步长
 PIXEL_SPAN: int = 1
+## @brief 圆盘投票默认一致率门限（与生产引擎一致）
+RING_VOTE_CONFIDENCE_MIN: float = 0.6
+## @brief 实际色采样内圈比例：与生产引擎 color_ring_core_ratio 一致
+##   只作用于标定显示判定，与生产引擎同口径；内圈采样避开色带边缘混色
+ACTUAL_CORE_RATIO: float = 0.6
+## @brief 圆盘投票采样半径下限（远端色环仅个位数像素，取 1 与生产引擎同口径）
+RING_VOTE_RADIUS_MIN: int = 1
 
 ## @brief PIL 缩放滤波器：兼容新旧版本
 IMAGE_RESAMPLE_FILTER: Any = getattr(getattr(Image, "Resampling", Image), "LANCZOS")
@@ -388,6 +428,114 @@ class ColorEntry:
         return self.code == RESERVED_COLOR_CODE
 
 
+## @brief 判断 HSV 采样值是否落在颜色条目的闭区间内
+#  @param hsv 采样值（H, S, V）
+#  @param entry 颜色条目
+#  @return True 表示命中区间；未标定或 reserved 返回 False
+def hsvInEntry(hsv: tuple[int, int, int], entry: ColorEntry) -> bool:
+    if entry.isReserved or not entry.isConfigured:
+        return False
+    hue, saturation, value = hsv
+    ## 红色支持环形两段：H[0,hMax] 或 H[169,179]，覆盖打印偏粉红纸
+    hueMatches = (
+        entry.hMin <= hue <= entry.hMax
+        or (entry.code == RED_COLOR_CODE and RED_RING_SECOND_MIN <= hue <= HSV_H_MAX)
+    )
+    return (
+        hueMatches
+        and entry.sMin <= saturation <= entry.sMax
+        and entry.vMin <= value <= entry.vMax
+    )
+
+
+## @brief 圆盘内内圈逐像素识别色号并等权投票，采样口径与生产引擎 _sampleOneRing 一致
+#  @details 只取内圈圆盘像素（半径按 ACTUAL_CORE_RATIO 收缩）避开色带边缘混色；
+#           命中 0~5 六色的像素每像素计 1 票，同票取小色号；
+#           胜出票数占总票数不足 confidenceMin 判"没认出"，返回 -1 语义由 recognizeColorAt 维持。
+#  @param hsvFrame 原图 HSV 三通道数组
+#  @param cx 圆心 X
+#  @param cy 圆心 Y
+#  @param radius 圆盘半径（小于 RING_VOTE_RADIUS_MIN 时按该下限）
+#  @param colors 0~9 颜色条目字典
+#  @param confidenceMin 一致率门限
+#  @return （识别色号, 一致率, 命中像素数）；无有效像素返回 (None, 0.0, 0)
+def detectRingColorVote(
+    hsvFrame: np.ndarray, cx: int, cy: int, radius: int,
+    colors: dict[int, ColorEntry], confidenceMin: float = RING_VOTE_CONFIDENCE_MIN,
+) -> tuple[int | None, float, int]:
+    height: int = int(hsvFrame.shape[ARRAY_FIRST_INDEX])
+    width: int = int(hsvFrame.shape[ARRAY_SECOND_INDEX])
+    safeRadius: int = max(RING_VOTE_RADIUS_MIN, radius)
+    coreRadius: float = safeRadius * ACTUAL_CORE_RATIO
+    left: int = max(NUMERIC_MIN, cx - safeRadius)
+    top: int = max(NUMERIC_MIN, cy - safeRadius)
+    right: int = min(width - PIXEL_SPAN, cx + safeRadius)
+    bottom: int = min(height - PIXEL_SPAN, cy + safeRadius)
+    if left > right or top > bottom:
+        return (None, NUMERIC_MIN_FLOAT, NUMERIC_MIN)
+    gridY, gridX = np.ogrid[top:bottom + PIXEL_SPAN, left:right + PIXEL_SPAN]
+    mask = (
+        (gridX - cx) ** CENTER_DIVISOR + (gridY - cy) ** CENTER_DIVISOR
+        <= coreRadius ** CENTER_DIVISOR
+    )
+    region: np.ndarray = hsvFrame[top:bottom + PIXEL_SPAN, left:right + PIXEL_SPAN]
+    pixels: np.ndarray = region[mask]
+    if int(pixels.size) == NUMERIC_MIN:
+        return (None, NUMERIC_MIN_FLOAT, NUMERIC_MIN)
+    counts: dict[int, int] = {}
+    for pixel in pixels:
+        hsv = (int(pixel[ARRAY_FIRST_INDEX]), int(pixel[ARRAY_SECOND_INDEX]),
+               int(pixel[ARRAY_THIRD_INDEX]))
+        ## 只给0~5六色编码投票；6~9/reserved 像素视为"非本方案颜色"，不计票
+        for code in range(COLOR_CODE_MIN, USABLE_COLOR_MAX + INDEX_STEP):
+            if hsvInEntry(hsv, colors[code]):
+                counts[code] = counts.get(code, NUMERIC_MIN) + PIXEL_SPAN
+                break
+    totalVotes: int = int(sum(counts.values()))
+    if totalVotes == NUMERIC_MIN:
+        return (None, NUMERIC_MIN_FLOAT, NUMERIC_MIN)
+    winner: int = max(counts, key=lambda code: (counts[code], -code))
+    agreement: float = counts[winner] / totalVotes
+    if not math.isfinite(agreement) or agreement < confidenceMin:
+        return (None, agreement, totalVotes)
+    return (winner, agreement, totalVotes)
+
+
+## @brief 把任意色号夹到可用的 0~5 六色范围（非法/未识别一律回退 0，绝不外泄 -1 或 reserved）
+#  @param code 待夹色号（可能是 detected、fallback 或 reserved）
+#  @return 0~5 的合法色号
+def safeUsableColor(code: int | None) -> int:
+    if code is None or code < COLOR_CODE_MIN or code > USABLE_COLOR_MAX:
+        return COLOR_CODE_MIN
+    return int(code)
+
+
+## @brief 识别画面某坐标点的颜色色号：0~5 六色之一，非六色或不可信返回 -1
+#  @details 独立纯函数、不依赖 GUI，供标定软件内部调用；生产代码日后可直接复用同口径。
+#           圆盘内采用与生产同口径的内圈等权投票，只有胜出色号在 0~5 且一致率达标才返回色号，
+#           否则返回 -1 表示"没认出"；-1 只作返回值，不得写入 geometry/mapping。
+#  @param hsvFrame 当前帧 HSV 三通道数组
+#  @param cx 圆心 X（原图像素）
+#  @param cy 圆心 Y（原图像素）
+#  @param colors 0~9 颜色条目字典
+#  @param radius 圆盘半径
+#  @param confidenceMin 一致率门限
+#  @return 色号 0~5；未识别/非六色返回 COLOR_UNRECOGNIZED(-1)
+def recognizeColorAt(
+    hsvFrame: np.ndarray, cx: int, cy: int, colors: dict[int, ColorEntry],
+    radius: int = RING_VOTE_RADIUS_MIN,
+    confidenceMin: float = RING_VOTE_CONFIDENCE_MIN,
+) -> int:
+    winner, agreement, voteCount = detectRingColorVote(
+        hsvFrame, cx, cy, radius, colors, confidenceMin
+    )
+    if winner is None or agreement < confidenceMin or voteCount == NUMERIC_MIN:
+        return COLOR_UNRECOGNIZED
+    if winner < COLOR_CODE_MIN or winner > USABLE_COLOR_MAX:
+        return COLOR_UNRECOGNIZED
+    return winner
+
+
 ## @brief 单个色环圆心
 @dataclass
 class RingPoint:
@@ -399,16 +547,16 @@ class RingPoint:
     cy: int
     ## @brief 采样/写入半径（来自 config.ini 的 ring_radius）
     radius: int
-    ## @brief 对应颜色码（0~9）
+    ## @brief 该环期望色号（0~9），写入 geometry.xml 的 color_Index
     colorCode: int
-    ## @brief 点选时的 HSV 采样建议值；仅供人工确认，不自动覆盖颜色表
+    ## @brief 点选时的 HSV 采样值；用于校验是否落在期望色号区间内
     suggestedHsv: tuple[int, int, int] | None = None
 
 
 ## @brief 一个货位的完整标定记录
 @dataclass
 class CalibrationRow:
-    ## @brief 物理相机路号（1~8，界面选择值）
+    ## @brief 物理相机路号（1~10，界面选择值）
     cameraIndex: int
     ## @brief 配置映射出的真实设备索引
     deviceIndex: int
@@ -422,6 +570,8 @@ class CalibrationRow:
     referenceWidth: int
     ## @brief 参考图高
     referenceHeight: int
+    ## @brief 该货位是否已完成标定，骨架态为 False
+    isCalibration: bool = field(default=True)
 
 
 ## @brief 单路镜头配置：分辨率、FOURCC 与定焦/变焦
@@ -448,7 +598,7 @@ class CameraSettings:
     frameWidth: int
     ## @brief 全局采集高（逐路未配置时的回退）
     frameHeight: int
-    ## @brief 逐路镜头配置，键为路号 1~8
+    ## @brief 逐路镜头配置，键为路号 1~10
     profiles: dict[int, CameraProfile]
 
 
@@ -629,36 +779,6 @@ def readCameraSettings(configPath: Path) -> CameraSettings:
     )
 
 
-## @brief 只读标定参数（圆心半径/采样半径/最小间距/标记最小半径）
-#  @param configPath 配置文件路径
-#  @return 标定参数
-#  @raises EdgeError 配置文件不可读时抛出
-def readCalibrationSettings(configPath: Path) -> CalibrationSettings:
-    parser: configparser.ConfigParser = loadConfigParser(configPath)
-    return CalibrationSettings(
-        ringRadius=parseFiniteInt(
-            parser.get(CALIBRATION_SECTION, RING_RADIUS_KEY,
-                       fallback=str(RING_RADIUS_DEFAULT)),
-            RING_RADIUS_DEFAULT, INDEX_STEP, RING_PARAM_MAX,
-        ),
-        sampleRadius=parseFiniteInt(
-            parser.get(CALIBRATION_SECTION, SAMPLE_RADIUS_KEY,
-                       fallback=str(RING_SAMPLE_RADIUS)),
-            RING_SAMPLE_RADIUS, INDEX_STEP, RING_PARAM_MAX,
-        ),
-        minRingDistance=parseFiniteInt(
-            parser.get(CALIBRATION_SECTION, MIN_RING_DISTANCE_KEY,
-                       fallback=str(MIN_RING_DISTANCE)),
-            MIN_RING_DISTANCE, INDEX_STEP, RING_PARAM_MAX,
-        ),
-        markerMinRadius=parseFiniteInt(
-            parser.get(CALIBRATION_SECTION, MARKER_MIN_RADIUS_KEY,
-                       fallback=str(MARKER_MIN_RADIUS_DEFAULT)),
-            MARKER_MIN_RADIUS_DEFAULT, INDEX_STEP, RING_PARAM_MAX,
-        ),
-    )
-
-
 ## @brief 按平台选 OpenCV 取帧后端
 #  @return cv2 后端枚举值；Windows 用 CAP_DSHOW，Linux 用 CAP_V4L2
 def resolveCaptureBackend() -> int:
@@ -829,16 +949,14 @@ def rewriteConfigLines(lines: list[str], updates: dict[str, str]) -> list[str]:
     return result
 
 
-## @brief 备份并写回 config.ini；写后重新读回确认每一项值一致
+## @brief 写回 config.ini；写后重新读回确认每一项值一致
 #  @param configPath 配置文件路径
 #  @param updates 键为 "节.键"，值为写入文本
-#  @raises EdgeError 备份、写盘或回读校验失败时抛出
+#  @raises EdgeError 写盘或回读校验失败时抛出
 def writeConfigValues(configPath: Path, updates: dict[str, str]) -> None:
     if not updates:
         return
-    backupPath: Path = configPath.with_name(configPath.name + CONFIG_BACKUP_SUFFIX)
     try:
-        shutil.copy2(configPath, backupPath)
         originalLines: list[str] = configPath.read_text(
             encoding=CONFIG_ENCODING
         ).splitlines(keepends=True)
@@ -879,6 +997,31 @@ def readFrame(capture: Any) -> np.ndarray:
     if not ok or frame is None or frame.size == NUMERIC_MIN:
         raise EdgeError(ErrorCode.CAPTURE, "相机取图失败或返回空帧")
     return frame
+
+
+## @brief 把相机原始帧按实际分辨率存成 JPEG，文件名带路号、实际尺寸与时间戳
+#  @param frame 相机原始 BGR 帧（未缩放，尺寸即当前采集分辨率）
+#  @param targetDir 存盘目录，不存在时自动创建
+#  @param cameraIndex 物理相机路号（1~10），写入文件名便于辨认
+#  @return 实际写盘路径
+#  @raises EdgeError 空帧或写盘失败时抛出
+#  @raises OSError 目录创建失败时抛出
+def captureFrame(frame: np.ndarray[Any, Any], targetDir: Path, cameraIndex: int) -> Path:
+    if frame is None or frame.size == NUMERIC_MIN:
+        raise EdgeError(ErrorCode.CAPTURE, "拍照失败：当前帧为空")
+    frameHeight: int = int(frame.shape[ARRAY_FIRST_INDEX])
+    frameWidth: int = int(frame.shape[ARRAY_SECOND_INDEX])
+    targetDir.mkdir(parents=True, exist_ok=True)
+    fileName: str = (
+        f"CAM{cameraIndex}_{frameWidth}x{frameHeight}_"
+        f"{datetime.now().strftime(CAPTURE_TIME_FORMAT)}.jpg"
+    )
+    targetPath: Path = targetDir / fileName
+    if not cv2.imwrite(
+        str(targetPath), frame, [int(cv2.IMWRITE_JPEG_QUALITY), CAPTURE_JPEG_QUALITY]
+    ):
+        raise EdgeError(ErrorCode.CAPTURE, f"拍照写盘失败：{targetPath}")
+    return targetPath
 
 
 ## @brief 把数值夹到闭区间
@@ -931,7 +1074,9 @@ def normalizeRange(minValue: int, maxValue: int, upperBound: int) -> tuple[int, 
     return low, high
 
 
-## @brief 采样圆心邻域 HSV 三通道中值
+## @brief 采样圆心邻域 HSV 三通道中值：按饱和度降序取前半像素，滤掉混进来的白底与邻色
+#  @details 色环边缘模糊时会混入低饱和底色，按 S 排序取前半可保留色带本身；
+#           白/浅灰色环所有像素 S 都低，取前半与全体中值一致，不受影响。
 #  @param hsvFrame 当前帧 HSV 图
 #  @param cx 圆心 X
 #  @param cy 圆心 Y
@@ -954,9 +1099,16 @@ def sampleMedianHsv(hsvFrame: np.ndarray, cx: int, cy: int,
     patch: np.ndarray = hsvFrame[y1:y2 + PIXEL_SPAN, x1:x2 + PIXEL_SPAN]
     if patch.size == NUMERIC_MIN:
         raise EdgeError(ErrorCode.CONFIG, "采样邻域为空")
-    median: np.ndarray = np.median(
-        patch.reshape(RESHAPE_AUTO, HSV_CHANNEL_COUNT), axis=ARRAY_FIRST_INDEX
-    ).astype(int)
+    pixels: np.ndarray = patch.reshape(RESHAPE_AUTO, HSV_CHANNEL_COUNT)
+    saturationOrder: np.ndarray = np.argsort(
+        -pixels[:, ARRAY_SECOND_INDEX], kind="stable"
+    )
+    keptCount: int = max(
+        INDEX_STEP,
+        (int(pixels.shape[ARRAY_FIRST_INDEX]) + INDEX_STEP) // CENTER_DIVISOR,
+    )
+    selected: np.ndarray = pixels[saturationOrder[:keptCount]]
+    median: np.ndarray = np.median(selected, axis=ARRAY_FIRST_INDEX).astype(int)
     return (
         int(median[ARRAY_FIRST_INDEX]),
         int(median[ARRAY_SECOND_INDEX]),
@@ -965,10 +1117,14 @@ def sampleMedianHsv(hsvFrame: np.ndarray, cx: int, cy: int,
 
 
 ## @brief 由 HSV 中值生成颜色码初始范围
+#  @details 白色没有色相：低饱和时 H 是无意义噪声，绝不能用 hMedian±容差限 H，
+#           否则白色只能命中某一小段 H、远景一漂就漏判；白色 H 固定全区间、只看 S/V。
 #  @param medianHsv HSV 中值三元组
+#  @param code 色号（保留参数，6色方案无白色特例）
 #  @return （hMin, hMax, sMin, sMax, vMin, vMax）
 def buildColorRange(
     medianHsv: tuple[int, int, int],
+    code: int | None = None,
 ) -> tuple[int, int, int, int, int, int]:
     hMedian, sMedian, vMedian = medianHsv
     hMin, hMax = normalizeRange(
@@ -997,6 +1153,23 @@ def normalizePosition(rawPosition: str) -> str:
             f"货位号格式非法：{rawPosition}，应为 01-01（可带 A- 前缀）",
         )
     return normalized
+
+
+## @brief 将货位预制五位色号格式化为可读的色号加色名文本
+#  @details 色号取自 mapping.xml 的 colorCodes，按环序号拼接
+#  超出 0~5 的色号以问号标注；无数据时返回占位符
+#  @param codes 货位预制的五位色号元组，可能为 None
+#  @return 逗号分隔的色号加色名文本，示例：0红色,1橙色,0红色,0红色,0红色
+def formatPresetColorCodes(codes: tuple[int, ...] | None) -> str:
+    if not codes:
+        return "—"
+    parts: list[str] = []
+    for code in codes:
+        if 0 <= code < len(COLOR_NAMES):
+            parts.append(f"{code}{COLOR_NAMES[code]}")
+        else:
+            parts.append(f"{code}?")
+    return ",".join(parts)
 
 
 ## @brief 判断点是否落在 ROI 内（含边界）
@@ -1031,6 +1204,9 @@ def validateRows(
         raise EdgeError(ErrorCode.CONFIG, "自检失败：至少需要一个货位标定结果")
     positions: set[str] = set()
     for row in rows:
+        ## 仅校验已标定货位的 ROI、圆心与色号；骨架态货位不参与逐货位几何自检
+        if not row.isCalibration:
+            continue
         if row.position in positions:
             raise EdgeError(ErrorCode.CONFIG, f"自检失败：货位号重复 {row.position}")
         positions.add(row.position)
@@ -1058,16 +1234,17 @@ def validateRows(
                     ErrorCode.CONFIG,
                     f"自检失败：货位 {row.position} 的色环 {ring.index} 不在 ROI 内",
                 )
-            if ring.colorCode < COLOR_CODE_MIN or ring.colorCode >= RESERVED_COLOR_CODE:
+            if ring.colorCode < COLOR_CODE_MIN or ring.colorCode > USABLE_COLOR_MAX:
                 raise EdgeError(
                     ErrorCode.CONFIG,
-                    f"自检失败：色环 {ring.index} 使用了保留或非法颜色码 {ring.colorCode}",
+                    f"自检失败：色环 {ring.index} 使用了非法颜色码 {ring.colorCode}，"
+                    f"只允许 {COLOR_CODE_MIN}~{USABLE_COLOR_MAX} 六色（-1 未识别不得写入）",
                 )
-    for firstCode in range(COLOR_CODE_MIN, RESERVED_COLOR_CODE):
+    for firstCode in range(COLOR_CODE_MIN, USABLE_COLOR_MAX + INDEX_STEP):
         first: ColorEntry | None = colors.get(firstCode)
         if first is None or not first.isConfigured or first.isReserved:
             continue
-        for secondCode in range(firstCode + INDEX_STEP, RESERVED_COLOR_CODE):
+        for secondCode in range(firstCode + INDEX_STEP, USABLE_COLOR_MAX + INDEX_STEP):
             second: ColorEntry | None = colors.get(secondCode)
             if second is None or not second.isConfigured or second.isReserved:
                 continue
@@ -1085,13 +1262,15 @@ def validateRows(
 #  @param rows 已校验的标定记录
 #  @return ElementTree 根节点
 def buildGeometryXml(rows: list[CalibrationRow]) -> ET.Element:
-    firstRow: CalibrationRow = rows[ARRAY_FIRST_INDEX]
+    ## 空列表也要产出合法空 ringLayout：删掉最后一条货位时用它清空 geometry，否则旧货位残留
+    refWidth: int = rows[ARRAY_FIRST_INDEX].referenceWidth if rows else DEFAULT_REFERENCE_WIDTH
+    refHeight: int = rows[ARRAY_FIRST_INDEX].referenceHeight if rows else DEFAULT_REFERENCE_HEIGHT
     root: ET.Element = ET.Element(
         XML_GEOMETRY_ROOT,
         {
             "version": XML_VERSION,
-            "referenceWidth": str(firstRow.referenceWidth),
-            "referenceHeight": str(firstRow.referenceHeight),
+            "referenceWidth": str(refWidth),
+            "referenceHeight": str(refHeight),
         },
     )
     groups: dict[int, list[CalibrationRow]] = {}
@@ -1105,8 +1284,14 @@ def buildGeometryXml(rows: list[CalibrationRow]) -> ET.Element:
             {"workerId": str(cameraIndex), "cameraIndex": str(cameraIndex)},
         )
         for row in groupRows:
+            ## 标定状态随货位一并写回，供界面判定直接读取
             positionNode: ET.Element = ET.SubElement(
-                cameraNode, XML_POSITION_NODE, {"id": row.position}
+                cameraNode,
+                XML_POSITION_NODE,
+                {
+                    "id": row.position,
+                    "isCalibration": "1" if row.isCalibration else "0",
+                },
             )
             x1, y1, x2, y2 = row.roi
             ET.SubElement(
@@ -1124,9 +1309,44 @@ def buildGeometryXml(rows: list[CalibrationRow]) -> ET.Element:
                         "cx": str(ring.cx),
                         "cy": str(ring.cy),
                         "radius": str(ring.radius),
+                        XML_COLOR_INDEX_ATTR: str(ring.colorCode),
                     },
                 )
     return root
+
+
+## @brief 直接读取 geometry.xml 每个 position 的标定状态
+#  @param xmlPath geometry.xml 路径
+#  @return position 到是否已标定的映射；文件不可读时返回空映射
+def readCalibrationFlags(xmlPath: Path) -> dict[str, bool]:
+    flags: dict[str, bool] = {}
+    try:
+        root: ET.Element = ET.parse(xmlPath).getroot()
+    except (OSError, ET.ParseError):
+        return flags
+    for positionNode in root.iter(XML_POSITION_NODE):
+        position: str = positionNode.get("id", "")
+        if not position:
+            continue
+        rawFlag: str | None = positionNode.get("isCalibration")
+        if rawFlag == "1" or rawFlag == "0":
+            flags[position] = rawFlag == "1"
+            continue
+        ## 属性缺省或取值非法时，按该 position 下所有环的 cx/cy/radius 是否全非 0 判定
+        ringNodes: list[ET.Element] = [
+            ringNode
+            for ringsNode in positionNode.iter(XML_RINGS_NODE)
+            for ringNode in ringsNode.iter(XML_RING_NODE)
+        ]
+        flags[position] = bool(ringNodes) and all(
+            parseFiniteInt(
+                ringNode.get(attr, ""), NUMERIC_MIN, NUMERIC_MIN, FRAME_SIZE_MAX
+            )
+            > NUMERIC_MIN
+            for ringNode in ringNodes
+            for attr in ("cx", "cy", "radius")
+        )
+    return flags
 
 
 ## @brief 构造 color_palette.xml 根节点（结构逐字对齐 e1 ColorPaletteLoader）
@@ -1141,12 +1361,12 @@ def buildColorPaletteXml(colors: dict[int, ColorEntry]) -> ET.Element:
             "hRange": XML_H_RANGE,
         },
     )
-    for code in range(COLOR_CODE_MIN, COLOR_CODE_COUNT):
+    for code in VALID_COLOR_CODES:
         entry: ColorEntry = colors[code]
         reserved: bool = entry.isReserved
         attributes: dict[str, str] = {
             "id": str(code),
-            "name": RESERVED_COLOR_NAME if reserved else COLOR_NAMES[code],
+            "name": RESERVED_COLOR_NAME if reserved else COLOR_EXPORT_NAMES[code],
         }
         if reserved:
             attributes["reserved"] = XML_BOOL_TRUE
@@ -1192,23 +1412,33 @@ def writeXmlFile(root: ET.Element, path: Path) -> None:
     )
 
 
-## @brief 导出前自检：用 e1 生产 loader 加载临时产物，确认标定产物可被生产加载
+## @brief 导出前自检：直接在内存用生产 loader 校验，不写临时文件、不依赖磁盘空间
 #  @param geometryRoot geometry.xml 根节点
 #  @param paletteRoot color_palette.xml 根节点
-#  @raises EdgeError 任一 loader 拒绝临时产物时抛出
+#  @raises EdgeError 任一 loader 拒绝标定产物时抛出
 def verifyWithProductionLoaders(geometryRoot: ET.Element,
                                 paletteRoot: ET.Element) -> None:
-    with tempfile.TemporaryDirectory() as tempDir:
-        geometryPath: Path = Path(tempDir) / GEOMETRY_PATH.name
-        palettePath: Path = Path(tempDir) / COLOR_PALETTE_PATH.name
-        writeXmlFile(geometryRoot, geometryPath)
-        writeXmlFile(paletteRoot, palettePath)
-        RingGeometryLoader().load(str(geometryPath))
-        ColorPaletteLoader().load(str(palettePath))
+    RingGeometryLoader().loadRoot(geometryRoot, "geometry.xml")
+    ColorPaletteLoader().loadRoot(paletteRoot, "color_palette.xml")
 
 
 ## @brief e3 标定软件主窗口
 class CalibrationApp(tk.Tk):
+    ## @brief 从预制 color_palette.xml 加载 0~5 六色区间；文件缺失或非法时保持未标定
+    def _loadPresetPalette(self) -> None:
+        try:
+            palette = ColorPaletteLoader().load(str(COLOR_PALETTE_PATH))
+        except (EdgeError, OSError):
+            return
+        for spec in palette.colors:
+            self._colorEntries[spec.id] = ColorEntry(
+                code=spec.id,
+                hMin=spec.hMin, hMax=spec.hMax,
+                sMin=spec.sMin, sMax=spec.sMax,
+                vMin=spec.vMin, vMax=spec.vMax,
+                isConfigured=True,
+            )
+
     ## @brief 构造主窗口
     #  @param configPath 只读配置路径
     def __init__(self, configPath: Path) -> None:
@@ -1221,23 +1451,27 @@ class CalibrationApp(tk.Tk):
         self._cameraProfiles: dict[int, CameraProfile] = dict(
             self._cameraSettings.profiles
         )
-        self._calibrationSettings: CalibrationSettings = readCalibrationSettings(
-            configPath
+        ## 标定参数按远端小色环预置固定值，不读 config.ini 旧值；界面只读展示
+        self._calibrationSettings: CalibrationSettings = CalibrationSettings(
+            ringRadius=RING_RADIUS_DEFAULT,
+            sampleRadius=RING_SAMPLE_RADIUS,
+            minRingDistance=MIN_RING_DISTANCE,
+            markerMinRadius=MARKER_MIN_RADIUS_DEFAULT,
         )
         self._capture: Any | None = None
         self._openCameraIndex: int | None = None
         self._currentFrame: np.ndarray | None = None
         self._hsvFrame: np.ndarray | None = None
         self._photoImage: ImageTk.PhotoImage | None = None
-        self._maskPhoto: ImageTk.PhotoImage | None = None
         self._displayScale: float = DISPLAY_SCALE_MAX
-        self._userZoomed: bool = False
+        self._canvasViewportWidth: int = MAX_DISPLAY_WIDTH
+        self._canvasViewportHeight: int = MAX_DISPLAY_HEIGHT
         self._displayWidth: int = MAX_DISPLAY_WIDTH
         self._displayHeight: int = MAX_DISPLAY_HEIGHT
         ## @brief 当前显示源图尺寸（全图态=原图，放大态=ROI 裁剪图）
         self._viewWidth: int = DEFAULT_REFERENCE_WIDTH
         self._viewHeight: int = DEFAULT_REFERENCE_HEIGHT
-        ## @brief 当前显示源 PIL 图缓存，供滚轮重绘复用
+        ## @brief 当前显示源 PIL 图缓存，供画面重绘复用
         self._displaySourceImage: Image.Image | None = None
         ## @brief 是否处于 ROI 局部放大标点态
         self._roiZoomActive: bool = False
@@ -1247,30 +1481,30 @@ class CalibrationApp(tk.Tk):
         self._roiZoomScale: float = DISPLAY_SCALE_MAX
         self._referenceWidth: int = DEFAULT_REFERENCE_WIDTH
         self._referenceHeight: int = DEFAULT_REFERENCE_HEIGHT
-        self._mode: str = MODE_ROI
         self._roi: tuple[int, int, int, int] | None = None
         self._rings: list[RingPoint] = []
         self._dragStart: tuple[int, int] | None = None
         self._dragCurrent: tuple[int, int] | None = None
         self._lastRingPoint: tuple[int, int] | None = None
-        self._panStart: tuple[int, int] | None = None
         self._calibrationRows: list[CalibrationRow] = []
         self._positionEntries: list[PositionEntry] = []
         self._selectedRowPosition: str | None = None
-        self._warnedProductionStopped: bool = False
-        self._updatingColorInputs: bool = False
-        self._selectedColorCode: int = COLOR_CODE_MIN
+        ## @brief 货位号到 mapping.xml 五位色号元组的映射，是标定色号的唯一来源
+        self._mappingColorCodes: dict[str, tuple[int, ...]] = {}
+        ## @brief 实际色号最近9帧缓存，按圆心坐标存，用于消除帧间闪烁；只用于显示
+        self._actualColorCodeCache: dict[tuple[int, int], deque[int]] = {}
+        ## @brief 每个圆心最近一次确认的稳定色号，用于连续确认期间维持显示
+        self._actualColorStable: dict[tuple[int, int], int] = {}
+        ## 只建0~5六色+10reserved，不再凭空造6~9假条目
         self._colorEntries: dict[int, ColorEntry] = {
-            code: ColorEntry(code=code) for code in range(COLOR_CODE_MIN, COLOR_CODE_COUNT)
+            code: ColorEntry(code=code) for code in VALID_COLOR_CODES
         }
-        self._colorVars: dict[str, tk.StringVar] = {
-            key: tk.StringVar(value=str(NUMERIC_MIN)) for key in COLOR_FIELD_KEYS
-        }
-        self._colorEntryWidgets: dict[str, ttk.Entry] = {}
-        self._statusVar: tk.StringVar = tk.StringVar(value=PRODUCTION_WARNING)
-        self._modeVar: tk.StringVar = tk.StringVar(value=MODE_LABEL_ROI)
+        self._loadPresetPalette()
+        self._statusVar: tk.StringVar = tk.StringVar(value="就绪")
+        self._summaryVar: tk.StringVar = tk.StringVar(value=f"{SUMMARY_PREFIX}：读取中…")
+        self._advancedVisible: bool = False
+        self._lensVisible: bool = False
         self._positionVar: tk.StringVar = tk.StringVar(value=DEFAULT_POSITION)
-        self._zoomVar: tk.StringVar = tk.StringVar(value=self._formatZoomLabel())
         self._ringRadiusVar: tk.StringVar = tk.StringVar(
             value=str(self._calibrationSettings.ringRadius)
         )
@@ -1299,23 +1533,85 @@ class CalibrationApp(tk.Tk):
         self._loadPositionList()
         self._syncLensInputs(CAMERA_MIN)
         self.protocol("WM_DELETE_WINDOW", self._onClose)
+        self.after(CANVAS_MEASURE_DELAY_MS, self._measureCanvasViewport)
         self.after(FRAME_LOOP_MS, self._updateFrame)
 
-    ## @brief 格式化缩放比例标签文本
-    #  @return 缩放比例文本
-    def _formatZoomLabel(self) -> str:
-        return f"缩放比例 {self._displayScale:.{ZOOM_LABEL_DIGITS}f}:1"
+    ## @brief 按当前 ROI 重新进入局部放大态，便于返回全图后查看已布的 5 个圆心
+    def _zoomToCurrentRoi(self) -> None:
+        if self._roi is None:
+            self._setStatus("请先框选 ROI")
+            return
+        self._enterRoiZoom(self._roi)
+
+    ## @brief 布局完成后采集画布真实可见尺寸并触发一次适配重绘
+    def _measureCanvasViewport(self) -> None:
+        width: int = int(self._canvas.winfo_width())
+        height: int = int(self._canvas.winfo_height())
+        if width <= NUMERIC_MIN or height <= NUMERIC_MIN:
+            self.after(CANVAS_MEASURE_DELAY_MS, self._measureCanvasViewport)
+            return
+        self._canvasViewportWidth = width
+        self._canvasViewportHeight = height
+        image: Image.Image = self._currentDisplayImage()
+        self._displayScale = self._fitScale(image.width, image.height)
+        self._applyDisplayedImage(image)
+
+    ## @brief 展开/收起高级设置（半径/HSV/镜头配置），标注人员默认看不到
+    ## @brief 展开/收起镜头配置（4K档位/焦点/变焦），默认收起
+    def _toggleLens(self) -> None:
+        self._lensVisible = not self._lensVisible
+        if self._lensVisible:
+            self._lensFrame.pack(fill=tk.X, pady=PADDING)
+            self._lensButton.config(text=LENS_HIDE_TEXT)
+        else:
+            self._lensFrame.pack_forget()
+            self._lensButton.config(text=LENS_SHOW_TEXT)
+
+    def _toggleAdvanced(self) -> None:
+        ## 展开维护参数前先确认，避免标注人员误点看到/改动 HSV 与半径
+        if not self._advancedVisible:
+            confirmed: bool = messagebox.askokcancel(
+                "维护参数",
+                "这里只有研发手动调参时才用（半径等固定参数），标注人员请勿修改。"
+                "确认您是维护人员并继续？",
+            )
+            if not confirmed:
+                return
+        self._advancedVisible = not self._advancedVisible
+        if self._advancedVisible:
+            self._advancedFrame.pack(fill=tk.X, pady=PADDING)
+            self._advancedButton.config(text=ADVANCED_HIDE_TEXT)
+        else:
+            self._advancedFrame.pack_forget()
+            self._advancedButton.config(text=ADVANCED_SHOW_TEXT)
+
+    ## @brief 刷新顶部摘要：清单路径 + 已标定/骨架/清单数 + 色号来源说明
+    #  @details 色号由 mapping.xml 自动带入，无需逐位比对
+    def _refreshSummary(self) -> None:
+        total: int = 0
+        try:
+            total = len(MappingLoader().load(str(MAPPING_PATH)).items)
+        except (EdgeError, OSError, ET.ParseError):
+            pass
+        calibrated = sum(1 for row in self._calibrationRows if row.isCalibration)
+        skeleton = sum(1 for row in self._calibrationRows if not row.isCalibration)
+        countText = (
+            f"已标定 {calibrated} 条 / 骨架 {skeleton} 条 / 清单 {total} 条"
+            if total else f"已标定 {calibrated} 条 / 骨架 {skeleton} 条 / 清单读取失败"
+        )
+        self._summaryVar.set(
+            f"{SUMMARY_PREFIX}：{MAPPING_PATH} | {countText} | "
+            "色号来源：mapping.xml（自动带入）"
+        )
 
     ## @brief 搭建整体布局
     def _buildLayout(self) -> None:
         mainFrame: ttk.Frame = ttk.Frame(self, padding=PADDING)
         mainFrame.pack(fill=tk.BOTH, expand=True)
+        ## 顶部常驻摘要：标注人员一眼看到清单在哪、标了多少、色号是否一致
         tk.Label(
-            mainFrame,
-            text=PRODUCTION_WARNING,
-            foreground=WARNING_COLOR,
-            wraplength=STATUS_WRAP_LENGTH,
-            anchor=tk.W,
+            mainFrame, textvariable=self._summaryVar, anchor=tk.W,
+            foreground=SUMMARY_COLOR, font=SUMMARY_FONT,
         ).pack(fill=tk.X)
         bodyFrame: ttk.Frame = ttk.Frame(mainFrame)
         bodyFrame.pack(fill=tk.BOTH, expand=True, pady=PADDING)
@@ -1326,16 +1622,28 @@ class CalibrationApp(tk.Tk):
         self._buildCameraPanel(leftFrame)
         self._buildPositionPanel(leftFrame)
         self._buildCanvasPanel(leftFrame)
-        self._buildLensPanel(rightFrame)
-        self._buildParamPanel(rightFrame)
+        ## 镜头配置(4K档位/焦点/变焦)默认折叠；半径/HSV等维护项收进高级设置
+        self._lensButton = ttk.Button(
+            rightFrame, text=LENS_SHOW_TEXT, command=self._toggleLens
+        )
+        self._lensButton.pack(fill=tk.X)
+        self._lensFrame = ttk.Frame(rightFrame)
+        self._buildLensPanel(self._lensFrame)
         self._buildControlPanel(rightFrame)
         self._buildColorPanel(rightFrame)
+        self._advancedButton = ttk.Button(
+            rightFrame, text=ADVANCED_SHOW_TEXT, command=self._toggleAdvanced
+        )
+        self._advancedButton.pack(fill=tk.X, pady=PADDING)
+        self._advancedFrame = ttk.Frame(rightFrame)
+        self._buildParamPanel(self._advancedFrame)
         ttk.Label(
             mainFrame,
             textvariable=self._statusVar,
             wraplength=STATUS_WRAP_LENGTH,
             anchor=tk.W,
         ).pack(fill=tk.X)
+        self._refreshSummary()
 
     ## @brief 搭建相机选择区
     #  @param parent 父容器
@@ -1356,6 +1664,12 @@ class CalibrationApp(tk.Tk):
         ).pack(side=tk.LEFT, padx=PADDING)
         ttk.Button(
             cameraFrame, text="关闭相机", command=self._closeCamera
+        ).pack(side=tk.LEFT, padx=PADDING)
+        ttk.Button(
+            cameraFrame, text="拍照", command=self._capturePhoto
+        ).pack(side=tk.LEFT, padx=PADDING)
+        ttk.Button(
+            cameraFrame, text="打开照片目录", command=self._openCaptureDir
         ).pack(side=tk.LEFT, padx=PADDING)
         ttk.Label(
             cameraFrame,
@@ -1408,14 +1722,10 @@ class CalibrationApp(tk.Tk):
             parent, text="实时画面（单路原图，坐标基准）", padding=PADDING
         )
         canvasFrame.pack(fill=tk.BOTH, expand=True, pady=PADDING)
-        ttk.Label(canvasFrame, text=CANVAS_HINT).pack(fill=tk.X)
-        ttk.Label(canvasFrame, textvariable=self._zoomVar).pack(fill=tk.X)
         canvasContainer: ttk.Frame = ttk.Frame(canvasFrame)
         canvasContainer.pack(fill=tk.BOTH, expand=True)
         self._canvas: tk.Canvas = tk.Canvas(
             canvasContainer,
-            width=MAX_DISPLAY_WIDTH,
-            height=MAX_DISPLAY_HEIGHT,
             bg=CANVAS_BG,
             highlightthickness=0,
         )
@@ -1429,20 +1739,18 @@ class CalibrationApp(tk.Tk):
             xscrollcommand=self._canvasScrollX.set,
             yscrollcommand=self._canvasScrollY.set,
         )
-        self._canvas.grid(row=0, column=0, sticky=tk.NW)
+        self._canvas.grid(row=0, column=0, sticky=tk.NSEW)
         self._canvasScrollX.grid(row=1, column=0, sticky=tk.EW)
         self._canvasScrollY.grid(row=0, column=1, sticky=tk.NS)
+        canvasContainer.grid_rowconfigure(ARRAY_FIRST_INDEX, weight=INDEX_STEP)
         canvasContainer.grid_rowconfigure(INDEX_STEP, weight=NUMERIC_MIN)
-        canvasContainer.grid_columnconfigure(INDEX_STEP, weight=INDEX_STEP)
+        canvasContainer.grid_columnconfigure(ARRAY_FIRST_INDEX, weight=INDEX_STEP)
+        canvasContainer.grid_columnconfigure(INDEX_STEP, weight=NUMERIC_MIN)
         self._canvas.bind("<ButtonPress-1>", self._onMouseDown)
         self._canvas.bind("<B1-Motion>", self._onMouseMove)
         self._canvas.bind("<ButtonRelease-1>", self._onMouseUp)
-        self._canvas.bind("<ButtonPress-3>", self._onPanStart)
-        self._canvas.bind("<B3-Motion>", self._onPanMove)
-        self._canvas.bind("<ButtonRelease-3>", self._onPanEnd)
-        self._canvas.bind("<MouseWheel>", self._onMouseWheel)
-        self._canvas.bind("<Button-4>", self._onMouseWheel)
-        self._canvas.bind("<Button-5>", self._onMouseWheel)
+        self._canvas.bind("<Double-Button-1>", self._onRedrawRoi)
+        self._canvas.bind("<Configure>", self._onCanvasConfigure)
 
     ## @brief 搭建镜头配置区：逐路分辨率/FOURCC 与定焦/变焦
     #  @param parent 父容器
@@ -1494,25 +1802,27 @@ class CalibrationApp(tk.Tk):
             wraplength=STATUS_WRAP_LENGTH,
         ).pack(fill=tk.X)
 
-    ## @brief 搭建标定参数区：圆心半径/采样半径/最小间距/标记最小半径
+    ## @brief 搭建标定参数区：预置为远端小色环优化的最小值，只读展示不可改
     #  @param parent 父容器
     def _buildParamPanel(self, parent: ttk.Frame) -> None:
         paramFrame: ttk.LabelFrame = ttk.LabelFrame(
-            parent, text="标定参数（圆心小、图大）", padding=PADDING
+            parent, text="标定参数（已预置最小值，适配远端小色环）", padding=PADDING
         )
         paramFrame.pack(fill=tk.X)
-        paramFields: tuple[tuple[str, tk.StringVar], ...] = (
-            ("圆心半径 ring_radius", self._ringRadiusVar),
-            ("采样半径 sample_radius", self._sampleRadiusVar),
-            ("最小间距 min_ring_distance", self._minRingDistanceVar),
-            ("标记下限 marker_min_radius", self._markerMinRadiusVar),
+        ttk.Label(
+            paramFrame, text="参数已按远处小色环预制为最小值，无需选择",
+            wraplength=STATUS_WRAP_LENGTH,
+        ).pack(fill=tk.X)
+        paramFields: tuple[tuple[str, int], ...] = (
+            ("圆心半径 ring_radius", RING_RADIUS_DEFAULT),
+            ("采样半径 sample_radius", RING_SAMPLE_RADIUS),
+            ("最小间距 min_ring_distance", MIN_RING_DISTANCE),
+            ("标记下限 marker_min_radius", MARKER_MIN_RADIUS_DEFAULT),
         )
-        for labelText, variable in paramFields:
-            ttk.Label(paramFrame, text=labelText).pack(fill=tk.X)
-            ttk.Entry(paramFrame, textvariable=variable, width=ENTRY_WIDTH).pack(fill=tk.X)
-        ttk.Button(
-            paramFrame, text="应用标定参数", command=self._applyCalibrationParams
-        ).pack(fill=tk.X, pady=PADDING)
+        for labelText, presetValue in paramFields:
+            ttk.Label(
+                paramFrame, text=f"{labelText}：{presetValue}（固定）"
+            ).pack(fill=tk.X)
 
     ## @brief 搭建标定操作区
     #  @param parent 父容器
@@ -1521,123 +1831,46 @@ class CalibrationApp(tk.Tk):
             parent, text="标定操作", padding=PADDING
         )
         controlFrame.pack(fill=tk.X)
-        ttk.Label(controlFrame, textvariable=self._modeVar).pack(fill=tk.X)
+        ## 主流程：框 ROI、点 5 个圆心后，点"更新"即时写盘
+        ## 辅助操作两列（视图/清空）
+        auxGrid: ttk.Frame = ttk.Frame(controlFrame)
+        auxGrid.pack(fill=tk.X)
+        for index, (labelText, command) in enumerate([
+            ("返回全图", self._exitRoiZoom), ("放大ROI", self._zoomToCurrentRoi),
+            ("清空当前", self._clearCurrent),
+        ]):
+            ttk.Button(auxGrid, text=labelText, command=command).grid(
+                row=index // 2, column=index % 2, sticky=tk.EW, padx=2, pady=2
+            )
+        auxGrid.columnconfigure(ARRAY_FIRST_INDEX, weight=INDEX_STEP)
+        auxGrid.columnconfigure(ARRAY_SECOND_INDEX, weight=INDEX_STEP)
+        ## 货位号由清单选中带入，仅保留更新按钮
         ttk.Button(
-            controlFrame, text="框选 ROI", command=lambda: self._setMode(MODE_ROI)
-        ).pack(fill=tk.X, pady=PADDING)
-        ttk.Button(
-            controlFrame,
-            text="点选色环圆心",
-            command=lambda: self._setMode(MODE_RING),
-        ).pack(fill=tk.X, pady=PADDING)
-        ttk.Button(
-            controlFrame,
-            text="返回全图（退出 ROI 放大）",
-            command=self._exitRoiZoom,
-        ).pack(fill=tk.X, pady=PADDING)
-        ttk.Label(controlFrame, text="货位号（可填 A-01-01，导出自动去 A-）").pack(
-            fill=tk.X
-        )
-        ttk.Entry(controlFrame, textvariable=self._positionVar, width=ENTRY_WIDTH).pack(
-            fill=tk.X
-        )
-        ttk.Button(
-            controlFrame, text="手填货号加入", command=self._addCurrentRow
-        ).pack(fill=tk.X, pady=PADDING)
-        ttk.Button(
-            controlFrame, text="更新该货位", command=self._updateCurrentPosition
-        ).pack(fill=tk.X, pady=PADDING)
-        ttk.Button(
-            controlFrame, text="删除该货位", command=self._deleteCurrentPosition
-        ).pack(fill=tk.X, pady=PADDING)
-        ttk.Button(controlFrame, text="清空当前", command=self._clearCurrent).pack(
-            fill=tk.X
-        )
-        ttk.Button(
-            controlFrame, text="导出自检并保存", command=self._exportFiles
+            controlFrame, text="更新", command=self._updateCurrentPosition
         ).pack(fill=tk.X, pady=PADDING)
 
-    ## @brief 搭建颜色表与掩码预览区
+    ## @brief 搭建色号说明区，色号按 mapping.xml 的 colorCodes 自动带入
     #  @param parent 父容器
     def _buildColorPanel(self, parent: ttk.Frame) -> None:
         colorFrame: ttk.LabelFrame = ttk.LabelFrame(
-            parent, text="颜色表 0~9 + 10（reserved）", padding=PADDING
+            parent, text="色号说明", padding=PADDING
         )
-        colorFrame.pack(fill=tk.BOTH, expand=True)
+        colorFrame.pack(fill=tk.X)
         ttk.Label(
-            colorFrame, text=COLOR_TABLE_HINT, wraplength=STATUS_WRAP_LENGTH
-        ).pack(fill=tk.X)
-        self._colorListbox: tk.Listbox = tk.Listbox(
-            colorFrame, height=COLOR_CODE_COUNT, exportselection=False
-        )
-        self._colorListbox.pack(fill=tk.X)
-        self._colorListbox.bind("<<ListboxSelect>>", self._onColorSelected)
-        entryFrame: ttk.Frame = ttk.Frame(colorFrame)
-        entryFrame.pack(fill=tk.X, pady=PADDING)
-        for rowIndex, (fieldKey, fieldLabel) in enumerate(
-            zip(COLOR_FIELD_KEYS, COLOR_FIELD_LABELS)
-        ):
-            ttk.Label(entryFrame, text=fieldLabel).grid(
-                row=rowIndex, column=ARRAY_FIRST_INDEX, sticky=tk.W
-            )
-            entry: ttk.Entry = ttk.Entry(
-                entryFrame,
-                textvariable=self._colorVars[fieldKey],
-                width=ENTRY_WIDTH,
-            )
-            entry.grid(row=rowIndex, column=ARRAY_SECOND_INDEX, sticky=tk.E)
-            self._colorVars[fieldKey].trace_add("write", self._onColorVarChanged)
-            self._colorEntryWidgets[fieldKey] = entry
-        ttk.Button(
             colorFrame,
-            text="用采样值更新该色号区间",
-            command=self._resampleSelectedCode,
+            text="色号按映射表自动带入，无需标注颜色",
+            wraplength=STATUS_WRAP_LENGTH,
         ).pack(fill=tk.X)
-        ttk.Label(colorFrame, text="inRange 掩码预览（当前选中颜色码）").pack(fill=tk.X)
-        self._maskCanvas: tk.Canvas = tk.Canvas(
-            colorFrame,
-            width=MASK_DISPLAY_WIDTH,
-            height=MASK_DISPLAY_HEIGHT,
-            bg=MASK_BG,
-        )
-        self._maskCanvas.pack(fill=tk.X)
-        self._refreshColorList()
-        self._refreshColorInputs()
 
     ## @brief 写状态栏
     #  @param message 提示文本
     def _setStatus(self, message: str) -> None:
         self._statusVar.set(message)
 
-    ## @brief 切换鼠标交互模式
-    #  @param mode MODE_ROI 或 MODE_RING
-    def _setMode(self, mode: str) -> None:
-        self._mode = mode
-        if mode == MODE_ROI:
-            self._modeVar.set(MODE_LABEL_ROI)
-        else:
-            self._modeVar.set(MODE_LABEL_RING)
-        self._setStatus(self._modeVar.get())
-
-    ## @brief 首次打开相机前确认生产程序已停止
-    #  @return True 表示允许打开
-    def _confirmProductionStopped(self) -> bool:
-        if self._warnedProductionStopped:
-            return True
-        accepted: bool = messagebox.askokcancel(
-            "摄像头占用确认",
-            f"{PRODUCTION_WARNING}。\n请确认生产程序已停止后继续。",
-        )
-        if accepted:
-            self._warnedProductionStopped = True
-        else:
-            self._setStatus(PRODUCTION_WARNING)
-        return accepted
-
     ## @brief 打开当前界面选中的相机路号
     def _openCamera(self) -> None:
-        if not self._confirmProductionStopped():
-            return
+        # 换帧序列，清空实际色缓存避免串味
+        self._clearActualColorCache()
         if self._capture is not None:
             self._setStatus("相机已打开，请先关闭")
             return
@@ -1665,12 +1898,13 @@ class CalibrationApp(tk.Tk):
         self._syncLensInputs(cameraIndex)
         self._setStatus(
             f"已打开 CAM{cameraIndex}（设备索引 {deviceIndex}，"
-            f"档位 {profile.frameWidth}x{profile.frameHeight} {profile.frameFourcc or '默认'}）；"
-            f"{PRODUCTION_WARNING}"
+            f"档位 {profile.frameWidth}x{profile.frameHeight} {profile.frameFourcc or '默认'}）"
         )
 
     ## @brief 关闭当前相机并释放句柄
     def _closeCamera(self) -> None:
+        # 换帧序列，清空实际色缓存避免串味
+        self._clearActualColorCache()
         if self._capture is None:
             self._setStatus("相机未打开")
             return
@@ -1682,7 +1916,33 @@ class CalibrationApp(tk.Tk):
         self._exitRoiZoom(redraw=False)
         self._setStatus("相机已关闭")
 
-    ## @brief 周期刷新画面与掩码预览
+    ## @brief 把当前原始帧按实际分辨率拍照存盘，并在状态栏给出完整路径
+    def _capturePhoto(self) -> None:
+        if self._capture is None or self._currentFrame is None:
+            self._setStatus("请先打开相机，再拍照")
+            return
+        cameraIndex: int = self._openCameraIndex or int(self._cameraCombo.get())
+        try:
+            savedPath: Path = captureFrame(self._currentFrame, CAPTURE_DIR, cameraIndex)
+        except (EdgeError, OSError) as error:
+            messagebox.showerror("拍照失败", str(error))
+            return
+        frameHeight: int = int(self._currentFrame.shape[ARRAY_FIRST_INDEX])
+        frameWidth: int = int(self._currentFrame.shape[ARRAY_SECOND_INDEX])
+        self._setStatus(f"已拍照 {frameWidth}x{frameHeight}：{savedPath}")
+
+    ## @brief 在系统文件管理器中打开拍照目录
+    def _openCaptureDir(self) -> None:
+        try:
+            CAPTURE_DIR.mkdir(parents=True, exist_ok=True)
+            if os.name == "nt":
+                os.startfile(str(CAPTURE_DIR))  # type: ignore[attr-defined]
+            else:
+                subprocess.Popen(["xdg-open", str(CAPTURE_DIR)])
+        except OSError as error:
+            messagebox.showerror("打开目录失败", str(error))
+
+    ## @brief 周期刷新画面
     def _updateFrame(self) -> None:
         if self._capture is not None:
             try:
@@ -1690,7 +1950,6 @@ class CalibrationApp(tk.Tk):
                 self._currentFrame = frame
                 self._hsvFrame = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
                 self._renderFrameOnCanvas(frame)
-                self._refreshMaskPreview()
             except EdgeError as error:
                 self._setStatus(str(error))
         self.after(FRAME_LOOP_MS, self._updateFrame)
@@ -1714,8 +1973,7 @@ class CalibrationApp(tk.Tk):
         else:
             self._viewWidth = frameWidth
             self._viewHeight = frameHeight
-            if not self._userZoomed:
-                self._displayScale = self._fitScale(self._viewWidth, self._viewHeight)
+            self._displayScale = self._fitScale(self._viewWidth, self._viewHeight)
         rgbFrame: np.ndarray = cv2.cvtColor(sourceFrame, cv2.COLOR_BGR2RGB)
         image: Image.Image = Image.fromarray(rgbFrame)
         self._displaySourceImage = image
@@ -1756,8 +2014,14 @@ class CalibrationApp(tk.Tk):
         self._roi = clampedRoi
         roiWidth: int = max(DISPLAY_MIN_SIZE, x2 - x1)
         roiHeight: int = max(DISPLAY_MIN_SIZE, y2 - y1)
+        viewportWidth: int = max(
+            DISPLAY_MIN_SIZE, int(self._canvas.winfo_width()) or self._canvasViewportWidth
+        )
+        viewportHeight: int = max(
+            DISPLAY_MIN_SIZE, int(self._canvas.winfo_height()) or self._canvasViewportHeight
+        )
         scale: float = clampFloat(
-            min(MAX_DISPLAY_WIDTH / roiWidth, MAX_DISPLAY_HEIGHT / roiHeight),
+            min(viewportWidth / roiWidth, viewportHeight / roiHeight),
             DISPLAY_SCALE_MIN,
             DISPLAY_SCALE_MAX,
         )
@@ -1767,13 +2031,12 @@ class CalibrationApp(tk.Tk):
         self._roiZoomOrigin = (x1, y1)
         self._roiZoomScale = scale
         self._displayScale = scale
-        self._userZoomed = True
         self._canvas.xview_moveto(SCROLL_MIN)
         self._canvas.yview_moveto(SCROLL_MIN)
         self._renderFrameOnCanvas(frame)
         self._setStatus(
             f"已进入 ROI 局部放大标点（{roiWidth}x{roiHeight}，"
-            f"基准 {scale:.{ZOOM_LABEL_DIGITS}f}×）；点选 5 个圆心后点『返回全图』"
+            f"基准 {scale:.2f}×）；点选 5 个圆心后点『返回全图』"
         )
 
     ## @brief 退出 ROI 放大态并恢复全图显示
@@ -1785,7 +2048,6 @@ class CalibrationApp(tk.Tk):
         self._roiZoomOrigin = (NUMERIC_MIN, NUMERIC_MIN)
         self._roiZoomScale = DISPLAY_SCALE_MAX
         self._displayScale = DISPLAY_SCALE_MAX
-        self._userZoomed = False
         self._displaySourceImage = None
         self._canvas.xview_moveto(SCROLL_MIN)
         self._canvas.yview_moveto(SCROLL_MIN)
@@ -1796,7 +2058,7 @@ class CalibrationApp(tk.Tk):
                 self._renderFrameOnCanvas(self._currentFrame)
             self._setStatus("已返回全图显示")
 
-    ## @brief 取当前显示源 PIL 图，供滚轮缩放重绘复用
+    ## @brief 取当前显示源 PIL 图，供画面重绘复用
     #  @return 当前显示源图
     def _currentDisplayImage(self) -> Image.Image:
         if self._displaySourceImage is not None:
@@ -1806,21 +2068,48 @@ class CalibrationApp(tk.Tk):
             return Image.new("RGB", (DISPLAY_MIN_SIZE, DISPLAY_MIN_SIZE))
         return Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
 
-    ## @brief 计算适配窗口的缩放比例（4K 默认缩小到可视窗口）
+    ## @brief 计算适配实际视口的显示倍率（4K 缩到当前画布可用尺寸）
     #  @param imageWidth 原图宽
     #  @param imageHeight 原图高
-    #  @return 适配缩放比例
+    #  @return 适配显示倍率
     def _fitScale(self, imageWidth: int, imageHeight: int) -> float:
         safeWidth: int = max(DISPLAY_MIN_SIZE, imageWidth)
         safeHeight: int = max(DISPLAY_MIN_SIZE, imageHeight)
+        actualWidth: int = int(self._canvas.winfo_width())
+        actualHeight: int = int(self._canvas.winfo_height())
+        viewportWidth: int = (
+            actualWidth if actualWidth > NUMERIC_MIN else self._canvasViewportWidth
+        )
+        viewportHeight: int = (
+            actualHeight if actualHeight > NUMERIC_MIN else self._canvasViewportHeight
+        )
+        viewportWidth = max(DISPLAY_MIN_SIZE, viewportWidth)
+        viewportHeight = max(DISPLAY_MIN_SIZE, viewportHeight)
         scale: float = min(
-            MAX_DISPLAY_WIDTH / safeWidth,
-            MAX_DISPLAY_HEIGHT / safeHeight,
+            viewportWidth / safeWidth,
+            viewportHeight / safeHeight,
             DISPLAY_SCALE_MAX,
         )
         return max(DISPLAY_SCALE_MIN, min(DISPLAY_SCALE_MAX, scale))
 
-    ## @brief 按当前比例重绘图片并同步滚动区域与标签
+    ## @brief 画布尺寸变化：记录可用视口，未手动缩放时按新视口重算适配
+    #  @param event Canvas Configure 事件
+    def _onCanvasConfigure(self, event: tk.Event[tk.Canvas]) -> None:
+        width: int = int(self._canvas.winfo_width())
+        height: int = int(self._canvas.winfo_height())
+        if width <= NUMERIC_MIN or height <= NUMERIC_MIN:
+            return
+        if width == self._canvasViewportWidth and height == self._canvasViewportHeight:
+            return
+        self._canvasViewportWidth = width
+        self._canvasViewportHeight = height
+        if self._roiZoomActive:
+            return
+        image: Image.Image = self._currentDisplayImage()
+        self._displayScale = self._fitScale(image.width, image.height)
+        self._applyDisplayedImage(image)
+
+    ## @brief 按当前比例重绘图片并同步滚动区域
     #  @param image 待显示 PIL 图像
     def _applyDisplayedImage(self, image: Image.Image) -> None:
         displayWidth: int = max(
@@ -1835,8 +2124,7 @@ class CalibrationApp(tk.Tk):
         self._displayWidth = displayWidth
         self._displayHeight = displayHeight
         self._photoImage = ImageTk.PhotoImage(resized)
-        ## 控件尺寸固定为可视窗口，滚动区设为缩放后整图尺寸，放大后才有有效滚动范围
-        self._canvas.config(width=MAX_DISPLAY_WIDTH, height=MAX_DISPLAY_HEIGHT)
+        ## 控件尺寸由容器自适应，滚动区设为缩放后整图尺寸，放大后才有有效滚动范围
         self._canvas.configure(
             scrollregion=(NUMERIC_MIN, NUMERIC_MIN, displayWidth, displayHeight)
         )
@@ -1848,7 +2136,6 @@ class CalibrationApp(tk.Tk):
             image=self._photoImage,
             tags=CANVAS_IMAGE_TAG,
         )
-        self._zoomVar.set(self._formatZoomLabel())
         self._drawOverlay()
 
     ## @brief 未打开相机时按几何基准尺寸显示占位图并叠加已载入货位
@@ -1893,68 +2180,6 @@ class CalibrationApp(tk.Tk):
             return (int(originX + localX), int(originY + localY))
         return (int(localX), int(localY))
 
-    ## @brief 滚轮缩放：以鼠标所在原图点为中心，保持该点在屏幕位置不变
-    #  @param event 画布滚轮事件
-    def _onMouseWheel(self, event: tk.Event[tk.Canvas]) -> None:
-        if self._currentFrame is None:
-            return
-        delta: int = int(getattr(event, "delta", NUMERIC_MIN))
-        button: int = int(getattr(event, "num", NUMERIC_MIN))
-        if delta > NUMERIC_MIN or button == WHEEL_BUTTON_UP:
-            factor: float = ZOOM_IN_FACTOR
-        elif delta < NUMERIC_MIN or button == WHEEL_BUTTON_DOWN:
-            factor = ZOOM_OUT_FACTOR
-        else:
-            return
-        anchorLocal: tuple[float, float] = self._canvasToLocal(event.x, event.y)
-        targetScale: float = clampFloat(
-            self._displayScale * factor, DISPLAY_SCALE_MIN, DISPLAY_SCALE_MAX
-        )
-        if abs(targetScale - self._displayScale) <= POSITION_EPSILON:
-            return
-        self._userZoomed = True
-        self._displayScale = targetScale
-        self._applyDisplayedImage(self._currentDisplayImage())
-        safeWidth: int = max(DISPLAY_MIN_SIZE, self._displayWidth)
-        safeHeight: int = max(DISPLAY_MIN_SIZE, self._displayHeight)
-        targetX: float = anchorLocal[ARRAY_FIRST_INDEX] * targetScale - event.x
-        targetY: float = anchorLocal[ARRAY_SECOND_INDEX] * targetScale - event.y
-        self._canvas.xview_moveto(
-            clampFloat(targetX / safeWidth, SCROLL_MIN, SCROLL_MAX)
-        )
-        self._canvas.yview_moveto(
-            clampFloat(targetY / safeHeight, SCROLL_MIN, SCROLL_MAX)
-        )
-        self._setStatus(f"缩放比例 {self._formatZoomLabel()}")
-
-    ## @brief 右键按下：记录平移起点
-    #  @param event 画布鼠标事件
-    def _onPanStart(self, event: tk.Event[tk.Canvas]) -> None:
-        self._panStart = (int(event.x), int(event.y))
-
-    ## @brief 右键拖动：按位移平移画布
-    #  @param event 画布鼠标事件
-    def _onPanMove(self, event: tk.Event[tk.Canvas]) -> None:
-        if self._panStart is None:
-            return
-        deltaX: int = self._panStart[ARRAY_FIRST_INDEX] - int(event.x)
-        deltaY: int = self._panStart[ARRAY_SECOND_INDEX] - int(event.y)
-        scrollX, scrollY = self._scrollOffset()
-        safeWidth: int = max(DISPLAY_MIN_SIZE, self._displayWidth)
-        safeHeight: int = max(DISPLAY_MIN_SIZE, self._displayHeight)
-        self._canvas.xview_moveto(
-            clamp((scrollX + deltaX) / safeWidth, SCROLL_MIN, SCROLL_MAX)
-        )
-        self._canvas.yview_moveto(
-            clamp((scrollY + deltaY) / safeHeight, SCROLL_MIN, SCROLL_MAX)
-        )
-        self._panStart = (int(event.x), int(event.y))
-
-    ## @brief 右键松开：结束平移
-    #  @param event 画布鼠标事件
-    def _onPanEnd(self, event: tk.Event[tk.Canvas]) -> None:
-        self._panStart = None
-
     ## @brief 把原图像素点换算到画布坐标（放大态先减 ROI 原点再乘当前比例）
     #  @param point 原图像素点
     #  @return （画布 X, 画布 Y）
@@ -1969,6 +2194,44 @@ class CalibrationApp(tk.Tk):
             int(point[ARRAY_FIRST_INDEX] * self._displayScale),
             int(point[ARRAY_SECOND_INDEX] * self._displayScale),
         )
+
+    ## @brief 读取指定圆心处的实际色号：基准半径识别，未识别时放宽半径，连续确认
+    #  @details 用 recognizeColorAt 按基准半径取内圈等权投票识别绝对色号；
+    #           未识别时按补充半径重识一次；
+    #           本帧色号入缓存窗口，末尾连续一致帧数达标才更新稳定值，否则维持上次稳定值。
+    #  @param cx 圆心 X（原图像素）
+    #  @param cy 圆心 Y（原图像素）
+    #  @return 稳定色号 0~5；未识别返回 COLOR_UNRECOGNIZED(-1)，-1 同样参与确认
+    def _actualColorCode(self, cx: int, cy: int) -> int:
+        if self._hsvFrame is None:
+            ## 无帧时保留既有缓存不清空，待下一帧继续累积
+            return COLOR_UNRECOGNIZED
+        center: tuple[int, int] = (cx, cy)
+        frameCode: int = recognizeColorAt(
+            self._hsvFrame, cx, cy, self._colorEntries, radius=ACTUAL_SAMPLE_RADIUS
+        )
+        if frameCode == COLOR_UNRECOGNIZED:
+            ## 基准半径未识别：放宽到补充半径重识一次，覆盖色块中心偏移
+            frameCode = recognizeColorAt(
+                self._hsvFrame, cx, cy, self._colorEntries, radius=ACTUAL_FALLBACK_RADIUS
+            )
+        cache: deque[int] = self._actualColorCodeCache.setdefault(
+            center, deque(maxlen=ACTUAL_COLOR_CACHE_FRAMES)
+        )
+        cache.append(frameCode)
+        recent: list[int] = list(cache)[-ACTUAL_CONFIRM_FRAMES:]
+        if (
+            len(recent) >= ACTUAL_CONFIRM_FRAMES
+            and all(code == recent[ARRAY_FIRST_INDEX] for code in recent)
+        ):
+            self._actualColorStable[center] = recent[ARRAY_FIRST_INDEX]
+        return self._actualColorStable.get(center, frameCode)
+
+    ## @brief 清空实际色号缓存及稳定值，换货位/换帧序列时一并清理，避免不同序列帧间串味
+    def _clearActualColorCache(self) -> None:
+        self._actualColorCodeCache.clear()
+        ## 稳定值随缓存一并清空，换货位/换帧序列时不沿用旧序列确认结果，避免串味
+        self._actualColorStable.clear()
 
     ## @brief 在主画布叠加 ROI 框、圆心编号与拖动预览
     def _drawOverlay(self) -> None:
@@ -2006,22 +2269,100 @@ class CalibrationApp(tk.Tk):
                 width=OVERLAY_LINE_WIDTH,
                 tags=CANVAS_OVERLAY_TAG,
             )
+            sampleRadius: int = max(
+                DISPLAY_MIN_SIZE,
+                int(self._calibrationSettings.sampleRadius * self._displayScale),
+            )
+            self._canvas.create_rectangle(
+                centerX - sampleRadius, centerY - sampleRadius,
+                centerX + sampleRadius, centerY + sampleRadius,
+                outline=SAMPLE_AREA_COLOR, width=OVERLAY_LINE_WIDTH,
+                tags=CANVAS_OVERLAY_TAG,
+            )
             self._canvas.create_text(
                 centerX,
                 centerY - OVERLAY_TEXT_OFFSET,
-                text=str(ring.index),
+                text=f"{ring.index}:{ring.colorCode} {COLOR_NAMES[ring.colorCode]}",
                 fill=RING_COLOR,
                 tags=CANVAS_OVERLAY_TAG,
             )
+            self._canvas.create_text(
+                centerX,
+                centerY + OVERLAY_TEXT_OFFSET,
+                text=f"({ring.cx},{ring.cy})",
+                fill=RING_COLOR,
+                tags=CANVAS_OVERLAY_TAG,
+            )
+            # 期望块在上、实际块在下：从坐标文字下方一个边长处起排，避免与坐标文字压叠；
+            # 方块以圆心 X 为中心，短标签置于块右侧，亮度填充由 RGB 三元组转成 #RRGGBB。
+            # 色块固定屏幕像素，不随画面缩放放大，避免高倍缩放时溢出。
+            swatchSize: int = SWATCH_SIZE_PX
+            swatchLeft: int = centerX - swatchSize // CENTER_DIVISOR
+            swatchRight: int = swatchLeft + swatchSize
+            expectedTop: int = centerY + OVERLAY_TEXT_OFFSET + swatchSize
+            expectedBottom: int = expectedTop + swatchSize
+            actualTop: int = expectedBottom + SWATCH_GAP_PX
+            actualBottom: int = actualTop + swatchSize
+            expectedCode: int = ring.colorCode
+            expectedFill: str = SWATCH_UNRECOGNIZED_FILL
+            expectedLabel: str = "期? 未识别"
+            if COLOR_CODE_MIN <= expectedCode <= USABLE_COLOR_MAX:
+                expectedRed, expectedGreen, expectedBlue = COLOR_PRINT_RGB[expectedCode]
+                expectedFill = (
+                    f"#{expectedRed:02X}{expectedGreen:02X}{expectedBlue:02X}"
+                )
+                expectedLabel = f"期{expectedCode} {COLOR_NAMES[expectedCode]}"
+            self._canvas.create_rectangle(
+                swatchLeft, expectedTop, swatchRight, expectedBottom,
+                fill=expectedFill, outline=RING_COLOR,
+                tags=CANVAS_OVERLAY_TAG,
+            )
+            self._canvas.create_text(
+                swatchRight + OVERLAY_TEXT_OFFSET,
+                expectedTop + swatchSize // CENTER_DIVISOR,
+                text=expectedLabel, fill=RING_COLOR,
+                tags=CANVAS_OVERLAY_TAG,
+            )
+            actualCode: int = self._actualColorCode(ring.cx, ring.cy)
+            actualFill: str = SWATCH_UNRECOGNIZED_FILL
+            actualLabel: str = SWATCH_UNRECOGNIZED_TEXT
+            if COLOR_CODE_MIN <= actualCode <= USABLE_COLOR_MAX:
+                actualRed, actualGreen, actualBlue = COLOR_PRINT_RGB[actualCode]
+                actualFill = f"#{actualRed:02X}{actualGreen:02X}{actualBlue:02X}"
+                actualLabel = f"实{actualCode} {COLOR_NAMES[actualCode]}"
+            self._canvas.create_rectangle(
+                swatchLeft, actualTop, swatchRight, actualBottom,
+                fill=actualFill, outline=RING_COLOR,
+                tags=CANVAS_OVERLAY_TAG,
+            )
+            self._canvas.create_text(
+                swatchRight + OVERLAY_TEXT_OFFSET,
+                actualTop + swatchSize // CENTER_DIVISOR,
+                text=actualLabel, fill=RING_COLOR,
+                tags=CANVAS_OVERLAY_TAG,
+            )
+    ## @brief 双击画布：清掉当前 ROI 与圆心以便重标，保留已选货位
+    #  @details 双击的前两次单击最多写入临时圆心，这里统一清空；随后拖拽即可重新框 ROI
+    #  @param event 画布鼠标事件
+    def _onRedrawRoi(self, event: tk.Event[tk.Canvas]) -> None:
+        self._clearActualColorCache()
+        self._exitRoiZoom(redraw=False)
+        self._roi = None
+        self._rings.clear()
+        self._dragStart = None
+        self._dragCurrent = None
+        self._lastRingPoint = None
+        self._drawOverlay()
+        self._setStatus("已清除当前 ROI，请拖拽框选新 ROI（框完放大后手动点 5 个圆心）")
 
-    ## @brief 左键按下：开始框选或直接点选色环
+    ## @brief 左键按下：无 ROI 时框选 ROI，有 ROI 时点选色环圆心
     #  @param event 画布鼠标事件
     def _onMouseDown(self, event: tk.Event[tk.Canvas]) -> None:
         if self._currentFrame is None:
             self._setStatus("请先打开相机")
             return
         point: tuple[int, int] = self._canvasToImage(event.x, event.y)
-        if self._mode == MODE_ROI:
+        if self._roi is None:
             self._dragStart = point
             self._dragCurrent = point
             self._drawOverlay()
@@ -2036,7 +2377,7 @@ class CalibrationApp(tk.Tk):
         self._dragCurrent = self._canvasToImage(event.x, event.y)
         self._drawOverlay()
 
-    ## @brief 左键松开：提交 ROI、切到点选色环并进入 ROI 局部放大标点态
+    ## @brief 左键松开：提交 ROI 并进入 ROI 局部放大态，由人工逐次点选 5 个圆心
     #  @param event 画布鼠标事件
     def _onMouseUp(self, event: tk.Event[tk.Canvas]) -> None:
         if self._dragStart is None:
@@ -2055,10 +2396,24 @@ class CalibrationApp(tk.Tk):
         self._roi = (x1, y1, x2, y2)
         self._rings.clear()
         self._lastRingPoint = None
-        self._setMode(MODE_RING)
         self._enterRoiZoom(self._roi)
+        self._setStatus("已框选 ROI，请在放大画面中依次点选 5 个色环圆心")
 
-    ## @brief 点选一个色环圆心：校验位置、采样 HSV 作为建议值（不自动覆盖颜色表）
+    ## @brief 按货位号从映射表取出该货位的五位色号
+    #  @details 色号以 mapping.xml 的 colorCodes 为唯一来源，五位合法性由 MappingLoader 校验
+    #  @param position 货位号
+    #  @return 该货位按环序号排列的五位色号元组
+    #  @raises EdgeError 映射表缺少该货位时抛出
+    def _colorCodesForPosition(self, position: str) -> tuple[int, ...]:
+        colorCodes: tuple[int, ...] | None = self._mappingColorCodes.get(position)
+        if colorCodes is None:
+            raise EdgeError(
+                ErrorCode.CONFIG,
+                f"映射表 mapping.xml 缺少货位 {position} 的 colorCodes，无法带入色号",
+            )
+        return colorCodes
+
+    ## @brief 点选一个色环圆心：校验位置并记录 XY 坐标，色号按映射表带入
     #  @param point 原图像素点
     def _onRingClick(self, point: tuple[int, int]) -> None:
         if self._hsvFrame is None or self._roi is None:
@@ -2085,196 +2440,28 @@ class CalibrationApp(tk.Tk):
         except EdgeError as error:
             self._setStatus(str(error))
             return
-        colorCode: int = len(self._rings) + RING_INDEX_MIN
-        self._rings.append(
-            RingPoint(
-                index=len(self._rings) + RING_INDEX_MIN,
-                cx=cx,
-                cy=cy,
-                radius=self._calibrationSettings.ringRadius,
-                colorCode=colorCode,
-                suggestedHsv=medianHsv,
-            )
+        ringIndex: int = len(self._rings) + RING_INDEX_MIN
+        position: str = normalizePosition(self._positionVar.get())
+        try:
+            mappingColorCodes: tuple[int, ...] = self._colorCodesForPosition(position)
+        except EdgeError as error:
+            self._setStatus(str(error))
+            return
+        colorCode: int = mappingColorCodes[ringIndex - RING_INDEX_MIN]
+        ring: RingPoint = RingPoint(
+            index=ringIndex,
+            cx=cx,
+            cy=cy,
+            radius=self._calibrationSettings.ringRadius,
+            colorCode=colorCode,
+            suggestedHsv=medianHsv,
         )
+        self._rings.append(ring)
         self._lastRingPoint = point
-        self._selectedColorCode = colorCode
-        self._refreshColorList()
-        self._refreshColorInputs()
-        self._refreshMaskPreview()
         self._drawOverlay()
         self._setStatus(
-            f"色环 {colorCode} 采样建议值 HSV={medianHsv}；"
-            "颜色表未改动，确认后点『用采样值更新该色号区间』"
-        )
-
-    ## @brief 人工确认后用选中色号对应色环的采样建议值更新该色号的 HSV 区间
-    def _resampleSelectedCode(self) -> None:
-        code: int = self._selectedColorCode
-        if code == RESERVED_COLOR_CODE:
-            self._setStatus("10 号为 reserved，不可采样")
-            return
-        if code not in EXPECTED_RING_INDICES:
-            self._setStatus(f"色号 {code} 无对应色环，仅 1~{RING_COUNT} 号有采样建议")
-            return
-        ## 色号 1~5 对应环序号 1~5，只取当前编辑行该环的建议值，不读最后点选点
-        targetRing: RingPoint | None = next(
-            (ring for ring in self._rings if ring.index == code), None
-        )
-        medianHsv: tuple[int, int, int] | None = (
-            targetRing.suggestedHsv if targetRing is not None else None
-        )
-        if medianHsv is None:
-            self._setStatus("该环尚无采样值，请先点选圆心")
-            return
-        hMin, hMax, sMin, sMax, vMin, vMax = buildColorRange(medianHsv)
-        accepted: bool = messagebox.askyesno(
-            "采样值确认",
-            f"色号 {code} 建议区间：H[{hMin},{hMax}] S[{sMin},{sMax}] V[{vMin},{vMax}]。\n"
-            f"颜色表为全局 10 色色卡，确认后所有货位共用，是否覆盖当前区间？",
-        )
-        if not accepted:
-            self._setStatus(f"已取消，色号 {code} 区间保持手调值")
-            return
-        self._colorEntries[code] = ColorEntry(
-            code=code,
-            hMin=hMin,
-            hMax=hMax,
-            sMin=sMin,
-            sMax=sMax,
-            vMin=vMin,
-            vMax=vMax,
-            isConfigured=True,
-        )
-        if targetRing is not None:
-            targetRing.colorCode = code
-        self._refreshColorList()
-        self._refreshColorInputs()
-        self._refreshMaskPreview()
-        self._setStatus(f"色号 {code} 已按采样建议值更新，HSV={medianHsv}")
-
-    ## @brief 生成颜色表条目显示文本
-    #  @param entry 颜色条目
-    #  @return listbox 单行文本
-    def _formatColorLabel(self, entry: ColorEntry) -> str:
-        if entry.isReserved:
-            return f"{entry.code:02d}  reserved"
-        if not entry.isConfigured:
-            return f"{entry.code:02d}  未标定"
-        return (
-            f"{entry.code:02d}  H[{entry.hMin},{entry.hMax}] "
-            f"S[{entry.sMin},{entry.sMax}] V[{entry.vMin},{entry.vMax}]"
-        )
-
-    ## @brief 刷新颜色表列表并保持选中项
-    def _refreshColorList(self) -> None:
-        self._colorListbox.delete(NUMERIC_MIN, tk.END)
-        for code in range(COLOR_CODE_MIN, COLOR_CODE_COUNT):
-            self._colorListbox.insert(
-                tk.END, self._formatColorLabel(self._colorEntries[code])
-            )
-        self._colorListbox.selection_clear(NUMERIC_MIN, tk.END)
-        self._colorListbox.selection_set(self._selectedColorCode)
-        self._colorListbox.activate(self._selectedColorCode)
-
-    ## @brief 选中颜色码后同步编辑框与掩码预览
-    #  @param event listbox 选择事件
-    def _onColorSelected(self, event: tk.Event[tk.Listbox]) -> None:
-        selection: tuple[int, ...] = self._colorListbox.curselection()
-        if not selection:
-            return
-        code: int = int(selection[ARRAY_FIRST_INDEX])
-        self._selectedColorCode = code
-        self._refreshColorInputs()
-        self._refreshMaskPreview()
-
-    ## @brief 把选中颜色码的值写入编辑框
-    def _refreshColorInputs(self) -> None:
-        entry: ColorEntry = self._colorEntries[self._selectedColorCode]
-        self._updatingColorInputs = True
-        try:
-            for fieldKey in COLOR_FIELD_KEYS:
-                self._colorVars[fieldKey].set(str(getattr(entry, fieldKey)))
-            state: str = tk.DISABLED if entry.isReserved else tk.NORMAL
-            for widget in self._colorEntryWidgets.values():
-                widget.configure(state=state)
-        finally:
-            self._updatingColorInputs = False
-
-    ## @brief 编辑框变化时实时应用 HSV 范围
-    #  @param args trace 回调参数（忽略）
-    def _onColorVarChanged(self, *args: object) -> None:
-        if not self._updatingColorInputs:
-            self._applyColorInputs()
-
-    ## @brief 读取编辑框并更新颜色表
-    def _applyColorInputs(self) -> None:
-        code: int = self._selectedColorCode
-        if code == RESERVED_COLOR_CODE:
-            self._setStatus("10 号为 reserved，不可修改")
-            return
-        try:
-            rawValues: dict[str, int] = {
-                fieldKey: int(self._colorVars[fieldKey].get())
-                for fieldKey in COLOR_FIELD_KEYS
-            }
-        except ValueError:
-            self._setStatus("HSV 范围必须为整数")
-            return
-        hMin, hMax = normalizeRange(
-            rawValues["hMin"], rawValues["hMax"], HSV_H_MAX
-        )
-        sMin, sMax = normalizeRange(
-            rawValues["sMin"], rawValues["sMax"], HSV_SV_MAX
-        )
-        vMin, vMax = normalizeRange(
-            rawValues["vMin"], rawValues["vMax"], HSV_SV_MAX
-        )
-        self._colorEntries[code] = ColorEntry(
-            code=code,
-            hMin=hMin,
-            hMax=hMax,
-            sMin=sMin,
-            sMax=sMax,
-            vMin=vMin,
-            vMax=vMax,
-            isConfigured=True,
-        )
-        self._refreshColorList()
-        self._refreshMaskPreview()
-
-    ## @brief 实时刷新 inRange 掩码预览
-    def _refreshMaskPreview(self) -> None:
-        if self._hsvFrame is None:
-            mask: np.ndarray = np.zeros(
-                (MASK_DISPLAY_HEIGHT, MASK_DISPLAY_WIDTH), dtype=np.uint8
-            )
-        else:
-            entry: ColorEntry = self._colorEntries[self._selectedColorCode]
-            if entry.isReserved or not entry.isConfigured:
-                mask = np.zeros(
-                    (self._hsvFrame.shape[ARRAY_FIRST_INDEX],
-                     self._hsvFrame.shape[ARRAY_SECOND_INDEX]),
-                    dtype=np.uint8,
-                )
-            else:
-                lower: np.ndarray = np.array(
-                    [entry.hMin, entry.sMin, entry.vMin], dtype=np.uint8
-                )
-                upper: np.ndarray = np.array(
-                    [entry.hMax, entry.sMax, entry.vMax], dtype=np.uint8
-                )
-                mask = cv2.inRange(self._hsvFrame, lower, upper)
-        preview: Image.Image = Image.fromarray(mask).resize(
-            (MASK_DISPLAY_WIDTH, MASK_DISPLAY_HEIGHT), IMAGE_RESAMPLE_FILTER
-        )
-        self._maskPhoto = ImageTk.PhotoImage(preview)
-        self._maskCanvas.delete(CANVAS_IMAGE_TAG)
-        self._maskCanvas.create_image(
-            NUMERIC_MIN,
-            NUMERIC_MIN,
-            anchor=tk.NW,
-            image=self._maskPhoto,
-            tags=CANVAS_IMAGE_TAG,
+            f"色环 {ringIndex} 已记录坐标 ({cx},{cy})，"
+            f"色号 {colorCode} 按映射表带入，中心 HSV={medianHsv}"
         )
 
     ## @brief 由当前界面状态构造一条标定记录
@@ -2304,22 +2491,10 @@ class CalibrationApp(tk.Tk):
             referenceHeight=self._referenceHeight,
         )
 
-    ## @brief 把当前货位标定结果加入待导出清单
-    def _addCurrentRow(self) -> None:
-        try:
-            row: CalibrationRow = self._buildCurrentRow()
-        except EdgeError as error:
-            messagebox.showerror("加入清单失败", str(error))
-            return
-        self._calibrationRows.append(row)
-        self._selectedRowPosition = row.position
-        self._refreshPositionTree()
-        self._setStatus(
-            f"已加入货位 {row.position}，当前清单 {len(self._calibrationRows)} 条"
-        )
-
     ## @brief 清空当前 ROI、圆心与拖动状态
     def _clearCurrent(self) -> None:
+        # 换货位/换帧序列，清空实际色缓存避免串味
+        self._clearActualColorCache()
         self._exitRoiZoom(redraw=False)
         self._roi = None
         self._rings.clear()
@@ -2327,7 +2502,6 @@ class CalibrationApp(tk.Tk):
         self._dragCurrent = None
         self._lastRingPoint = None
         self._selectedRowPosition = None
-        self._setMode(MODE_ROI)
         if self._currentFrame is None:
             self._renderPlaceholderFrame()
         else:
@@ -2342,35 +2516,29 @@ class CalibrationApp(tk.Tk):
             geometry = RingGeometryLoader().load(str(GEOMETRY_PATH))
         except (EdgeError, OSError):
             return []
-        mappingCodes: dict[str, tuple[int, ...]] = {}
-        try:
-            mapping = MappingLoader().load(str(MAPPING_PATH))
-            mappingCodes = {
-                item.position: item.colorCodes for item in mapping.items
-            }
-        except EdgeError:
-            pass
+        flags: dict[str, bool] = readCalibrationFlags(GEOMETRY_PATH)
         rows: list[CalibrationRow] = []
         for camera in geometry.cameras:
             for position in camera.positions:
-                codes: tuple[int, ...] = mappingCodes.get(
-                    position.position,
-                    tuple(range(COLOR_CODE_MIN, COLOR_CODE_MIN + RING_COUNT)),
-                )
                 rings: list[RingPoint] = []
+                try:
+                    mappingColorCodes: tuple[int, ...] = self._colorCodesForPosition(
+                        position.position
+                    )
+                except EdgeError:
+                    mappingColorCodes = ()
                 for ring in position.rings:
-                    codeIndex: int = int(ring.index) - RING_INDEX_MIN
+                    ringIndex: int = int(ring.index)
+                    colorCode: int = int(ring.colorIndex)
+                    if ringIndex - RING_INDEX_MIN < len(mappingColorCodes):
+                        colorCode = mappingColorCodes[ringIndex - RING_INDEX_MIN]
                     rings.append(
                         RingPoint(
-                            index=int(ring.index),
+                            index=ringIndex,
                             cx=int(ring.cx),
                             cy=int(ring.cy),
                             radius=int(ring.radius),
-                            colorCode=(
-                                codes[codeIndex]
-                                if codeIndex < len(codes)
-                                else COLOR_CODE_MIN
-                            ),
+                            colorCode=colorCode,
                         )
                     )
                 rows.append(
@@ -2385,17 +2553,23 @@ class CalibrationApp(tk.Tk):
                         rings=rings,
                         referenceWidth=geometry.referenceWidth,
                         referenceHeight=geometry.referenceHeight,
+                        isCalibration=flags.get(position.position, True),
                     )
                 )
         return rows
 
-    ## @brief 启动时用 MappingLoader 读 position→toolId，并按几何归属镜头分组
+    ## @brief 启动时用 MappingLoader 读 position→toolId 与五位色号，并按几何归属镜头分组
     def _loadPositionList(self) -> None:
         mappingItems: tuple[MappingItem, ...] = ()
         try:
             mappingItems = MappingLoader().load(str(MAPPING_PATH)).items
         except EdgeError as error:
             self._setStatus(f"映射表读取失败，货位清单为空：{error}")
+        self._mappingColorCodes = {
+            mappingItem.position: mappingItem.colorCodes for mappingItem in mappingItems
+        }
+        # 换货位/换帧序列，清空实际色缓存避免串味
+        self._clearActualColorCache()
         geometryRows: list[CalibrationRow] = self._loadGeometryRows()
         if geometryRows:
             self._calibrationRows = geometryRows
@@ -2427,6 +2601,7 @@ class CalibrationApp(tk.Tk):
         self._refreshPositionTree()
         if self._currentFrame is None:
             self._renderPlaceholderFrame()
+        self._refreshSummary()
 
     ## @brief 按镜头筛选并刷新货位清单 Treeview
     def _refreshPositionTree(self) -> None:
@@ -2437,7 +2612,10 @@ class CalibrationApp(tk.Tk):
             selectedCamera = parseFiniteInt(
                 filterLabel[len("CAM"):], NUMERIC_MIN, CAMERA_MIN, CAMERA_MAX
             )
-        calibrated: set[str] = {row.position for row in self._calibrationRows}
+        calibrated: set[str] = {
+            row.position for row in self._calibrationRows if row.isCalibration
+        }
+        known: set[str] = {entry.position for entry in self._positionEntries}
         for entry in self._positionEntries:
             if filterLabel == UNASSIGNED_CAMERA_LABEL and entry.cameraIndex is not None:
                 continue
@@ -2449,6 +2627,21 @@ class CalibrationApp(tk.Tk):
                     entry.position,
                     entry.toolId,
                     CALIBRATED_YES if entry.position in calibrated else CALIBRATED_NO,
+                    formatPresetColorCodes(self._mappingColorCodes.get(entry.position)),
+                ),
+            )
+        ## mapping 里没有但 geometry 已有的货位也补进清单，便于核对与清理
+        for row in self._calibrationRows:
+            if row.position in known:
+                continue
+            if selectedCamera is not None and row.cameraIndex != selectedCamera:
+                continue
+            self._positionTree.insert(
+                "", tk.END,
+                values=(
+                    row.position, "",
+                    CALIBRATED_YES if row.isCalibration else CALIBRATED_NO,
+                    formatPresetColorCodes(self._mappingColorCodes.get(row.position)),
                 ),
             )
 
@@ -2460,6 +2653,8 @@ class CalibrationApp(tk.Tk):
     ## @brief 选中货位：载入已有 ROI/5 圆心到画面与输入框
     #  @param event Treeview 选择事件
     def _onPositionSelected(self, event: tk.Event[ttk.Treeview]) -> None:
+        # 换货位/换帧序列，清空实际色缓存避免串味
+        self._clearActualColorCache()
         selection: tuple[str, ...] = self._positionTree.selection()
         if not selection:
             return
@@ -2487,10 +2682,19 @@ class CalibrationApp(tk.Tk):
         self._selectedRowPosition = position
         self._exitRoiZoom(redraw=False)
         self._roi = row.roi
+        try:
+            mappingColorCodes: tuple[int, ...] = self._colorCodesForPosition(position)
+        except EdgeError:
+            mappingColorCodes = ()
         self._rings = [
             RingPoint(
                 index=ring.index, cx=ring.cx, cy=ring.cy, radius=ring.radius,
-                colorCode=ring.colorCode, suggestedHsv=ring.suggestedHsv,
+                colorCode=(
+                    mappingColorCodes[ring.index - RING_INDEX_MIN]
+                    if ring.index - RING_INDEX_MIN < len(mappingColorCodes)
+                    else ring.colorCode
+                ),
+                suggestedHsv=ring.suggestedHsv,
             )
             for ring in row.rings
         ]
@@ -2505,18 +2709,25 @@ class CalibrationApp(tk.Tk):
         if self._currentFrame is None:
             self._renderPlaceholderFrame()
         else:
-            self._drawOverlay()
+            ## 退出放大态后须按当前画面重算缩放再重绘，否则点位按旧倍率偏移
+            self._renderFrameOnCanvas(self._currentFrame)
         self._setStatus(
             f"已载入货位 {position}：ROI={row.roi}，"
             f"圆心 {len(row.rings)} 个，可编辑后『更新该货位』"
         )
 
-    ## @brief 用当前 ROI/圆心新增或覆盖选中货位
+    ## @brief 用当前 ROI/圆心新增或覆盖选中货位，写盘前弹窗确认
     def _updateCurrentPosition(self) -> None:
         try:
             row: CalibrationRow = self._buildCurrentRow()
         except EdgeError as error:
             messagebox.showerror("更新货位失败", str(error))
+            return
+        if not messagebox.askyesno(
+            "更新定位确认",
+            f"确定保存货位 {row.position} 的新定位吗？",
+        ):
+            self._setStatus("已取消更新货位，未写入配置文件")
             return
         replaced: bool = False
         for index, existing in enumerate(self._calibrationRows):
@@ -2529,28 +2740,12 @@ class CalibrationApp(tk.Tk):
         self._selectedRowPosition = row.position
         self._refreshPositionTree()
         actionLabel: str = "更新" if replaced else "新增"
+        saved: bool = self._writeConfigNow()
         self._setStatus(
             f"货位 {row.position} 已{actionLabel}，"
-            f"当前清单 {len(self._calibrationRows)} 条"
+            f"当前清单 {len(self._calibrationRows)} 条；"
+            + ("已即时写入配置文件" if saved else "写盘失败，请手工导出")
         )
-
-    ## @brief 删除当前货位及其 ROI/圆心记录
-    def _deleteCurrentPosition(self) -> None:
-        try:
-            position: str = normalizePosition(self._positionVar.get())
-        except EdgeError as error:
-            messagebox.showerror("删除货位失败", str(error))
-            return
-        remaining: list[CalibrationRow] = [
-            row for row in self._calibrationRows if row.position != position
-        ]
-        if len(remaining) == len(self._calibrationRows):
-            self._setStatus(f"货位 {position} 不在清单中，无需删除")
-            return
-        self._calibrationRows = remaining
-        self._refreshPositionTree()
-        self._clearCurrent()
-        self._setStatus(f"货位 {position} 已删除，当前清单 {len(self._calibrationRows)} 条")
 
     ## @brief 把逐路镜头配置同步到镜头配置区（精确反查像素档位下拉项）
     #  @param cameraIndex 物理相机路号
@@ -2637,8 +2832,6 @@ class CalibrationApp(tk.Tk):
                 f"无法选择第 {cameraIndex} 路"
             )
             return
-        if self._capture is None and not self._confirmProductionStopped():
-            return
         ## 从已同步的 profile 取回档位值（UI 解析已抽到 _currentLensProfile）
         width: int = profile.frameWidth
         height: int = profile.frameHeight
@@ -2665,9 +2858,10 @@ class CalibrationApp(tk.Tk):
             return
         self._currentFrame = frame
         self._hsvFrame = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+        # 换帧序列，清空实际色缓存避免串味
+        self._clearActualColorCache()
         self._exitRoiZoom(redraw=False)
         self._renderFrameOnCanvas(frame)
-        self._refreshMaskPreview()
         ## 回读驱动实际档位与首帧尺寸；与请求不符仅提示（驱动取最接近档位属正常），不阻断
         actualWidth: int
         actualHeight: int
@@ -2691,12 +2885,12 @@ class CalibrationApp(tk.Tk):
             f"首帧 {frameWidth}x{frameHeight}{mismatchHint}，已重新取帧"
         )
 
-    ## @brief 把当前 8 路镜头配置与标定参数写回 config.ini（写前备份、写后回读）
+    ## @brief 把当前 10 路镜头配置与标定参数写回 config.ini（写后回读）
     def _saveCameraConfig(self) -> None:
         if not messagebox.askyesno(
             "配置写回确认",
-            f"即将把 8 路分辨率/FOURCC/焦点/变焦与标定参数写入：\n{self._configPath}\n"
-            f"写前备份为 {self._configPath.name}{CONFIG_BACKUP_SUFFIX}，确认继续？",
+            f"即将把 10 路分辨率/FOURCC/焦点/变焦与标定参数写入：\n{self._configPath}\n"
+            "是否修改？",
         ):
             self._setStatus("用户取消配置写回")
             return
@@ -2742,86 +2936,25 @@ class CalibrationApp(tk.Tk):
             messagebox.showerror("配置写回失败", str(error))
             self._setStatus(str(error))
             return
-        self._setStatus(
-            f"config.ini 写回并回读校验通过（{len(updates)} 项），"
-            f"备份 {self._configPath.name}{CONFIG_BACKUP_SUFFIX}"
-        )
+        self._setStatus(f"config.ini 写回并回读校验通过（{len(updates)} 项）")
 
-    ## @brief 现场应用标定参数输入框的值
-    def _applyCalibrationParams(self) -> None:
-        self._calibrationSettings = CalibrationSettings(
-            ringRadius=parseFiniteInt(
-                self._ringRadiusVar.get(), RING_RADIUS_DEFAULT,
-                INDEX_STEP, RING_PARAM_MAX,
-            ),
-            sampleRadius=parseFiniteInt(
-                self._sampleRadiusVar.get(), RING_SAMPLE_RADIUS,
-                INDEX_STEP, RING_PARAM_MAX,
-            ),
-            minRingDistance=parseFiniteInt(
-                self._minRingDistanceVar.get(), MIN_RING_DISTANCE,
-                INDEX_STEP, RING_PARAM_MAX,
-            ),
-            markerMinRadius=parseFiniteInt(
-                self._markerMinRadiusVar.get(), MARKER_MIN_RADIUS_DEFAULT,
-                INDEX_STEP, RING_PARAM_MAX,
-            ),
-        )
-        for ring in self._rings:
-            ring.radius = self._calibrationSettings.ringRadius
-        self._drawOverlay()
-        self._setStatus(
-            f"标定参数已应用：圆心 {self._calibrationSettings.ringRadius}、"
-            f"采样 {self._calibrationSettings.sampleRadius}、"
-            f"间距 {self._calibrationSettings.minRingDistance}、"
-            f"标记下限 {self._calibrationSettings.markerMinRadius}"
-        )
-
-    ## @brief 导出前弹确认框
-    #  @param rowCount 待导出货位数
-    #  @return True 表示用户确认写入
-    def _confirmExport(self, rowCount: int) -> bool:
-        return messagebox.askyesno(
-            "导出确认",
-            f"自检通过：{rowCount} 个货位、5 色环/货位、10 号 reserved。\n"
-            f"即将写入：\n{GEOMETRY_PATH}\n{COLOR_PALETTE_PATH}\n确认继续？",
-        )
-
-    ## @brief 自检通过后写出 geometry.xml 与 color_palette.xml
-    def _exportFiles(self) -> None:
+    ## @brief 即时落盘：自检通过后立即写 geometry.xml 与 color_palette.xml（无确认弹窗）
+    #  @return True 表示写盘成功
+    def _writeConfigNow(self) -> bool:
         rows: list[CalibrationRow] = list(self._calibrationRows)
-        if not rows and self._roi is not None and len(self._rings) == RING_COUNT:
-            try:
-                rows.append(self._buildCurrentRow())
-            except EdgeError as error:
-                messagebox.showerror("导出自检失败", str(error))
-                return
+        if not rows:
+            ## 生产 loader 要求至少1相机，空 geometry 不合法：拒绝写空、保留原文件
+            return False
         try:
             validateRows(rows, self._colorEntries)
-        except EdgeError as error:
-            messagebox.showerror("导出自检失败", str(error))
-            return
-        geometryRoot: ET.Element = buildGeometryXml(rows)
-        paletteRoot: ET.Element = buildColorPaletteXml(self._colorEntries)
-        try:
+            geometryRoot: ET.Element = buildGeometryXml(rows)
+            paletteRoot: ET.Element = buildColorPaletteXml(self._colorEntries)
             verifyWithProductionLoaders(geometryRoot, paletteRoot)
-        except (EdgeError, OSError) as error:
-            messagebox.showerror(
-                "导出自检失败", f"标定产物无法被生产加载，未写盘：{error}"
-            )
-            return
-        if not self._confirmExport(len(rows)):
-            self._setStatus("用户取消导出")
-            return
-        try:
             writeXmlFile(geometryRoot, GEOMETRY_PATH)
             writeXmlFile(paletteRoot, COLOR_PALETTE_PATH)
-        except OSError as error:
-            messagebox.showerror("写入失败", str(error))
-            return
-        self._setStatus(
-            f"导出完成：{GEOMETRY_PATH.name}、{COLOR_PALETTE_PATH.name}（{len(rows)} 个货位）"
-        )
+        except (EdgeError, OSError):
+            return False
+        return True
 
     ## @brief 关闭窗口前释放相机
     def _onClose(self) -> None:

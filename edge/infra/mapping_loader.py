@@ -21,8 +21,8 @@ POSITION_PATTERN: re.Pattern[str] = re.compile(r"^\d{2}-\d{2}$")
 CODE_COUNT: int = 5
 ## @brief 色号下界
 MIN_CODE: int = 0
-## @brief 色号上界
-MAX_CODE: int = 9
+## @brief 色号上界：只用0~5六色编码
+MAX_CODE: int = 5
 
 
 ## @brief 单条映射项：货位号、工具编号与 5 个色号

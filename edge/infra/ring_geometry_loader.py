@@ -41,9 +41,17 @@ MIN_RING_INDEX: int = 1
 MAX_RING_INDEX: int = 5
 ## @brief 圆心 / 半径数值下界（含 0，允许同心环）
 MIN_RING_VALUE: float = 0.0
+## @brief 色环期望色号下界（0~5 六色，10 为保留空位色不上环）
+MIN_COLOR_INDEX: int = 0
+## @brief 色环期望色号上界：只用0~5六色编码
+MAX_COLOR_INDEX: int = 5
+## @brief 色环期望色号 XML 属性名
+COLOR_INDEX_ATTR: str = "color_Index"
+## @brief 货位标定状态 XML 属性名
+IS_CALIBRATION_ATTR: str = "isCalibration"
 
 
-## @brief 单个色环：序号、圆心与半径（单路原图像素）
+## @brief 单个色环：序号、圆心、半径与期望色号（单路原图像素）
 @dataclass(frozen=True)
 class RingSpec:
     ## @brief 色环序号（1~5）
@@ -54,6 +62,8 @@ class RingSpec:
     cy: float
     ## @brief 环半径
     radius: float
+    ## @brief 该环期望色号（0~9），与调色板 color id 对应
+    colorIndex: int
 
 
 ## @brief 单个货位几何：ROI 四角点与 5 个色环
@@ -71,6 +81,8 @@ class PositionGeometry:
     roiY2: int
     ## @brief 该货位的色环（按序号 1~5）
     rings: tuple[RingSpec, ...]
+    ## @brief 该货位是否完成标定，骨架态为 False；老配置无此属性视作已标定
+    isCalibration: bool = True
 
 
 ## @brief 单路相机几何：线程编号、相机索引与该相机下所有货位
@@ -167,6 +179,28 @@ def parseAttrFloat(element: ET.Element, name: str, low: float,
     return requireFloat(value, low, MAX_COORDINATE, f"{context}.{name}")
 
 
+## @brief 从 XML 属性读取布尔；属性缺失返回默认值，1/true 为真，0/false 为假，其余判配置错误
+#  @param element 所属 XML 元素
+#  @param name 属性名
+#  @param default 属性缺失时的默认布尔值
+#  @param context 报错定位上下文
+#  @return 读取到的布尔值
+#  @raises EdgeError 属性非法时抛出，code=CONFIG
+def parseAttrBool(element: ET.Element, name: str, default: bool,
+                  context: str) -> bool:
+    text = element.get(name)
+    if text is None:
+        return default
+    value = text.strip()
+    if value in ("1", "true", "True"):
+        return True
+    if value in ("0", "false", "False"):
+        return False
+    raise EdgeError(
+        ErrorCode.CONFIG, f"环几何布尔属性非法 {name}={value}: {context}",
+    )
+
+
 ## @brief 环几何装载器：只读 XML，任何配置问题当场抛业务异常
 class RingGeometryLoader:
     ## @brief 装载环布局；文件缺失、版本不符、货位号非法、色环数量 / 序号不符均判配置错误
@@ -174,15 +208,22 @@ class RingGeometryLoader:
     #  @return 冻结环布局总表
     #  @raises EdgeError 配置不可用时抛出，code=CONFIG
     def load(self, xmlPath: str) -> RingGeometry:
-        root = self.readRoot(xmlPath)
-        version = self.requireAttr(root, "version", xmlPath)
+        return self.loadRoot(self.readRoot(xmlPath), xmlPath)
+
+    ## @brief 从内存根节点装载环布局；版本不符、货位号非法、色环数量 / 序号不符均判配置错误
+    #  @param root 环布局 XML 根节点
+    #  @param context 报错定位上下文，加载文件时为文件路径
+    #  @return 冻结环布局总表
+    #  @raises EdgeError 配置不可用时抛出，code=CONFIG
+    def loadRoot(self, root: ET.Element, context: str = "环布局根节点") -> RingGeometry:
+        version = self.requireAttr(root, "version", context)
         if version != SUPPORTED_VERSION:
             raise EdgeError(ErrorCode.CONFIG, f"环布局版本不支持: {version}")
         refWidth = parseAttrInt(
-            root, "referenceWidth", MIN_REFERENCE_SIZE, MAX_REFERENCE_SIZE, xmlPath,
+            root, "referenceWidth", MIN_REFERENCE_SIZE, MAX_REFERENCE_SIZE, context,
         )
         refHeight = parseAttrInt(
-            root, "referenceHeight", MIN_REFERENCE_SIZE, MAX_REFERENCE_SIZE, xmlPath,
+            root, "referenceHeight", MIN_REFERENCE_SIZE, MAX_REFERENCE_SIZE, context,
         )
         cameras: list[CameraGeometry] = []
         for cameraElement in root.findall("camera"):
@@ -269,7 +310,12 @@ class RingGeometryLoader:
         if ringsElement is None:
             raise EdgeError(ErrorCode.CONFIG, f"环布局货位 {position} 缺少 rings")
         rings = self.buildRings(ringsElement, position)
-        return PositionGeometry(position, x1, y1, x2, y2, rings)
+        isCalibration = parseAttrBool(
+            element, IS_CALIBRATION_ATTR, True, position,
+        )
+        return PositionGeometry(
+            position, x1, y1, x2, y2, rings, isCalibration,
+        )
 
     ## @brief 把 rings 元素读成 5 个色环；数量不足 / 序号非 1~5 唯一均判配置错误
     #  @param element rings 元素
@@ -289,7 +335,7 @@ class RingGeometryLoader:
             )
         return tuple(sorted(rings, key=lambda ring: ring.index))
 
-    ## @brief 把 ring 元素读成单个色环；序号越界 / 圆心半径非法均判配置错误
+    ## @brief 把 ring 元素读成单个色环；序号 / 圆心半径 / 期望色号非法均判配置错误
     #  @param element ring 元素
     #  @param position 货位号，用于报错定位
     #  @return 冻结色环
@@ -302,4 +348,9 @@ class RingGeometryLoader:
         cx = parseAttrFloat(element, "cx", MIN_RING_VALUE, context)
         cy = parseAttrFloat(element, "cy", MIN_RING_VALUE, context)
         radius = parseAttrFloat(element, "radius", MIN_RING_VALUE, context)
-        return RingSpec(index=index, cx=cx, cy=cy, radius=radius)
+        colorIndex = parseAttrInt(
+            element, COLOR_INDEX_ATTR, MIN_COLOR_INDEX, MAX_COLOR_INDEX, context,
+        )
+        return RingSpec(
+            index=index, cx=cx, cy=cy, radius=radius, colorIndex=colorIndex,
+        )

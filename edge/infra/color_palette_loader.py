@@ -26,10 +26,14 @@ MAX_CHANNEL: int = 255
 MIN_VALUE: int = 0
 ## @brief 可识别色号下界
 MIN_COLOR_ID: int = 0
-## @brief 可识别色号上界
-MAX_COLOR_ID: int = 9
-## @brief 保留空位色的色号
+## @brief 可识别色号上界：只用0~5六色编码
+MAX_COLOR_ID: int = 5
+## @brief 保留空位色的色号（上位机协议约定，保持不变）
 RESERVED_COLOR_ID: int = 10
+## @brief 红色色号：打印红纸实拍色相偏粉(H≈176)，需支持色相环另一端的第二段
+RED_COLOR_ID: int = 0
+## @brief 红色环形第二段的色相下界（与洋红上限168衔接）
+RED_RING_SECOND_MIN: int = 169
 
 
 ## @brief 单个可识别颜色：色号、名称、HSV 判定区间与打印用 RGB
@@ -78,7 +82,12 @@ class ColorPalette:
         saturation = requireInt(s, MIN_VALUE, MAX_CHANNEL, "s")
         brightness = requireInt(v, MIN_VALUE, MAX_CHANNEL, "v")
         for spec in self.colors:
-            if (spec.hMin <= hue <= spec.hMax
+            ## 6色方案无白色；红色支持环形两段[H0,9]+[169,179]覆盖打印偏粉红纸
+            hueMatches = (
+                spec.hMin <= hue <= spec.hMax
+                or (spec.id == RED_COLOR_ID and RED_RING_SECOND_MIN <= hue <= MAX_HUE)
+            )
+            if (hueMatches
                     and spec.sMin <= saturation <= spec.sMax
                     and spec.vMin <= brightness <= spec.vMax):
                 return spec.id
@@ -138,14 +147,21 @@ class ColorPaletteLoader:
     #  @return 冻结调色板
     #  @raises EdgeError 配置不可用时抛出，code=CONFIG
     def load(self, xmlPath: str) -> ColorPalette:
-        root = self.readRoot(xmlPath)
-        version = self.requireAttr(root, "version", xmlPath)
+        return self.loadRoot(self.readRoot(xmlPath), xmlPath)
+
+    ## @brief 从内存根节点装载调色板；版本不符、色卡缺失 / 重复 / 越界均判配置错误
+    #  @param root 调色板 XML 根节点
+    #  @param context 报错定位上下文，加载文件时为文件路径
+    #  @return 冻结调色板
+    #  @raises EdgeError 配置不可用时抛出，code=CONFIG
+    def loadRoot(self, root: ET.Element, context: str = "调色板根节点") -> ColorPalette:
+        version = self.requireAttr(root, "version", context)
         if version != SUPPORTED_VERSION:
             raise EdgeError(ErrorCode.CONFIG, f"调色板版本不支持: {version}")
-        colorSpace = self.requireAttr(root, "colorSpace", xmlPath)
+        colorSpace = self.requireAttr(root, "colorSpace", context)
         if colorSpace != COLOR_SPACE_HSV:
             raise EdgeError(ErrorCode.CONFIG, f"调色板色彩空间不支持: {colorSpace}")
-        hRange = self.requireAttr(root, "hRange", xmlPath)
+        hRange = self.requireAttr(root, "hRange", context)
         if hRange != EXPECTED_H_RANGE:
             raise EdgeError(ErrorCode.CONFIG, f"调色板色相范围不支持: {hRange}")
         colors: list[ColorSpec] = []
@@ -170,7 +186,7 @@ class ColorPaletteLoader:
             raise EdgeError(ErrorCode.CONFIG, "调色板缺少 10 号保留空位色")
         expectedIds = set(range(MIN_COLOR_ID, MAX_COLOR_ID + 1))
         if {spec.id for spec in colors} != expectedIds:
-            raise EdgeError(ErrorCode.CONFIG, "调色板可识别色卡必须是 0~9 十色")
+            raise EdgeError(ErrorCode.CONFIG, "调色板可识别色卡必须是 0~5 六色")
         return ColorPalette(version, colorSpace, tuple(colors), RESERVED_COLOR_ID)
 
     ## @brief 读取并解析 XML 根节点
