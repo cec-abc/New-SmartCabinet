@@ -534,13 +534,13 @@ def testGreenCyanBoundaryStableWithCoreSampling() -> None:
 # 对应验收项 e3-识别口径统一：内圈5像素青绿/边缘绿翻倍仍判4，等权投票不被边缘像素数驱动
 def testEqualWeightVotingMatchesProduction() -> None:
     entries = _productionEntries()
-    frameTen, cx, cy = _sparseVoteFrame((80, 147, 127), (70, 147, 127), 5, 10)
+    frameTen, cx, cy = _sparseVoteFrame((80, 147, 127), (70, 147, 127), 9, 10)
     codeTen, agreeTen, votesTen = detectRingColorVote(frameTen, cx, cy, 3, entries)
     assert codeTen == 4
     assert agreeTen == pytest.approx(1.0)
-    assert votesTen == 5
+    assert votesTen == 9
 
-    frameTwenty, cx, cy = _sparseVoteFrame((80, 147, 127), (70, 147, 127), 5, 20)
+    frameTwenty, cx, cy = _sparseVoteFrame((80, 147, 127), (70, 147, 127), 9, 20)
     codeTwenty, agreeTwenty, votesTwenty = detectRingColorVote(
         frameTwenty, cx, cy, 3, entries
     )
@@ -548,7 +548,7 @@ def testEqualWeightVotingMatchesProduction() -> None:
     assert agreeTwenty == pytest.approx(1.0)
     assert agreeTwenty == agreeTen
     assert votesTwenty == votesTen
-    assert votesTwenty == 5
+    assert votesTwenty == 9
 
 
 # 对应验收项 e3-识别口径统一：ACTUAL_CORE_RATIO 常量为 float 且取值 0.6，与生产引擎内圈比例一致
@@ -607,6 +607,7 @@ def testConfirmFramesConstant() -> None:
     assert appmod.ACTUAL_SAMPLE_RADIUS == 2
     assert getattr(appmod, "ACTUAL_FALLBACK_RADIUS", -1) == 3
     assert appmod.ACTUAL_COLOR_CACHE_FRAMES == 9
+    assert appmod.RING_VOTE_VALID_RATIO_MIN == pytest.approx(0.6)
 
 
 # 对应验收项 2：_clearActualColorCache 同时清空 9 帧缓存 deque 与稳定值字典 _actualColorStable
@@ -623,3 +624,19 @@ def testStableCacheCleared() -> None:
     app._clearActualColorCache()
     assert app._actualColorCodeCache == {}
     assert app._actualColorStable == {}
+
+
+# 对应验收项：有效像素占比门限——零星反光(占比20%/40%)判未识别，真卡占比60%仍判色号
+def testValidRatioRejectsSparseReflection() -> None:
+    entries = _productionEntries()
+    orange = CENTER_SAMPLES[1]
+    blueReflect = (98, 176, 169)
+    dark = (13, 21, 81)
+    ## radius=3内圈9点：1蓝反光+8暗(占比11%)、3蓝+6暗(33%)必须判未识别
+    frame1, cx1, cy1 = _sparseVoteFrame(blueReflect, dark, 1, 8)
+    assert detectRingColorVote(frame1, cx1, cy1, 3, entries)[0] is None
+    frame2, cx2, cy2 = _sparseVoteFrame(blueReflect, dark, 3, 6)
+    assert detectRingColorVote(frame2, cx2, cy2, 3, entries)[0] is None
+    ## 6个真色卡+3个暗(占比67%>0.6)：仍应判出橙1
+    frame3, cx3, cy3 = _sparseVoteFrame(orange, dark, 6, 3)
+    assert detectRingColorVote(frame3, cx3, cy3, 3, entries)[0] == 1

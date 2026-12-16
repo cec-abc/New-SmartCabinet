@@ -372,6 +372,8 @@ HSV_CHANNEL_COUNT: int = 3
 PIXEL_SPAN: int = 1
 ## @brief 圆盘投票默认一致率门限（与生产引擎一致）
 RING_VOTE_CONFIDENCE_MIN: float = 0.6
+## @brief 命中色表像素占采样总数的下限：低于此比例判未识别，避免零星反光独自胜出
+RING_VOTE_VALID_RATIO_MIN: float = 0.6
 ## @brief 实际色采样内圈比例：与生产引擎 color_ring_core_ratio 一致
 ##   只作用于标定显示判定，与生产引擎同口径；内圈采样避开色带边缘混色
 ACTUAL_CORE_RATIO: float = 0.6
@@ -448,10 +450,12 @@ def hsvInEntry(hsv: tuple[int, int, int], entry: ColorEntry) -> bool:
     )
 
 
-## @brief 圆盘内内圈逐像素识别色号并等权投票，采样口径与生产引擎 _sampleOneRing 一致
+## @brief 圆盘内内圈逐像素识别色号并等权投票，含有效像素占比门限
 #  @details 只取内圈圆盘像素（半径按 ACTUAL_CORE_RATIO 收缩）避开色带边缘混色；
 #           命中 0~5 六色的像素每像素计 1 票，同票取小色号；
-#           胜出票数占总票数不足 confidenceMin 判"没认出"，返回 -1 语义由 recognizeColorAt 维持。
+#           命中像素占采样总数不足 RING_VOTE_VALID_RATIO_MIN 判"没认出"，避免少数反光独自胜出；
+#           胜出票数占命中票数不足 confidenceMin 也判"没认出"，
+#           -1 语义由 recognizeColorAt 维持。
 #  @param hsvFrame 原图 HSV 三通道数组
 #  @param cx 圆心 X
 #  @param cy 圆心 Y
@@ -494,6 +498,10 @@ def detectRingColorVote(
     totalVotes: int = int(sum(counts.values()))
     if totalVotes == NUMERIC_MIN:
         return (None, NUMERIC_MIN_FLOAT, NUMERIC_MIN)
+    ## 命中像素占采样总数的比例不足时判未识别，避免少数反光像素以100%一致率胜出
+    validRatio: float = float(totalVotes) / float(len(pixels))
+    if not math.isfinite(validRatio) or validRatio < RING_VOTE_VALID_RATIO_MIN:
+        return (None, validRatio, totalVotes)
     winner: int = max(counts, key=lambda code: (counts[code], -code))
     agreement: float = counts[winner] / totalVotes
     if not math.isfinite(agreement) or agreement < confidenceMin:
@@ -1489,6 +1497,8 @@ class CalibrationApp(tk.Tk):
         self._calibrationRows: list[CalibrationRow] = []
         self._positionEntries: list[PositionEntry] = []
         self._selectedRowPosition: str | None = None
+        ## @brief 刷新货位清单期间抑制 Treeview 选中事件，避免刷新触发重复切换
+        self._suppressPositionSelection: bool = False
         ## @brief 货位号到 mapping.xml 五位色号元组的映射，是标定色号的唯一来源
         self._mappingColorCodes: dict[str, tuple[int, ...]] = {}
         ## @brief 实际色号最近9帧缓存，按圆心坐标存，用于消除帧间闪烁；只用于显示
@@ -2650,11 +2660,123 @@ class CalibrationApp(tk.Tk):
     def _onPositionFilterChanged(self, event: tk.Event[ttk.Combobox]) -> None:
         self._refreshPositionTree()
 
+    ## @brief 在抑制 Treeview 选中事件的前提下刷新货位清单
+    def _refreshPositionTreeQuietly(self) -> None:
+        self._suppressPositionSelection = True
+        try:
+            self._refreshPositionTree()
+        finally:
+            self._suppressPositionSelection = False
+
+    ## @brief 查找已保存的货位行
+    #  @param position 去 A- 后的货位号
+    #  @return 命中的标定行；未找到返回 None
+    def _savedRowForPosition(self, position: str) -> CalibrationRow | None:
+        return next(
+            (row for row in self._calibrationRows if row.position == position), None
+        )
+
+    ## @brief 取当前界面上 5 个圆心的几何数据，用于判断定位是否已改动
+    #  @return 每项为（环号, cx, cy, radius）的元组
+    def _currentRingGeometry(self) -> tuple[tuple[int, int, int, int], ...]:
+        return tuple(
+            (int(ring.index), int(ring.cx), int(ring.cy), int(ring.radius))
+            for ring in self._rings
+        )
+
+    ## @brief 判断当前货位是否存在尚未写入配置文件的定位改动
+    #  @return 有改动时返回货位号；无改动返回 None
+    def _currentUnsavedPosition(self) -> str | None:
+        if self._roi is None and not self._rings:
+            return None
+        rawPosition: str = str(self._positionVar.get()).strip()
+        if not rawPosition:
+            return "当前货位" if self._roi is not None or self._rings else None
+        try:
+            position: str = normalizePosition(rawPosition)
+        except EdgeError:
+            position = rawPosition
+        try:
+            currentCamera: int = int(str(self._cameraCombo.get()).strip())
+        except (TypeError, ValueError):
+            currentCamera = -1
+        savedRow: CalibrationRow | None = self._savedRowForPosition(position)
+        if savedRow is None:
+            return position
+        savedRings: tuple[tuple[int, int, int, int], ...] = tuple(
+            (int(ring.index), int(ring.cx), int(ring.cy), int(ring.radius))
+            for ring in savedRow.rings
+        )
+        if (
+            currentCamera != savedRow.cameraIndex
+            or self._roi != savedRow.roi
+            or self._currentRingGeometry() != savedRings
+        ):
+            return position
+        return None
+
+    ## @brief 恢复货位清单选中项，用于取消切换时留在原货位
+    #  @param position 要恢复的货位号；空字符串表示清空选中
+    def _restorePositionTreeSelection(self, position: str) -> None:
+        self._suppressPositionSelection = True
+        try:
+            children: tuple[str, ...] = tuple(self._positionTree.get_children())
+            if not position:
+                if children:
+                    self._positionTree.selection_remove(*children)
+                return
+            for item in children:
+                values: tuple[str, ...] = tuple(self._positionTree.item(item, "values"))
+                if values and str(values[ARRAY_FIRST_INDEX]) == position:
+                    self._positionTree.selection_set(item)
+                    return
+            if children:
+                self._positionTree.selection_remove(*children)
+        finally:
+            self._suppressPositionSelection = False
+
+    ## @brief 保存当前货位定位到内存清单并写盘，不弹确认框
+    #  @param refreshTree 是否在成功后刷新货位清单
+    #  @return True 表示已写入配置文件；False 表示构造失败或写盘失败
+    def _saveCurrentRowCore(self, *, refreshTree: bool = True) -> bool:
+        try:
+            row: CalibrationRow = self._buildCurrentRow()
+        except EdgeError as error:
+            messagebox.showerror("更新货位失败", str(error))
+            return False
+        originalRows: list[CalibrationRow] = list(self._calibrationRows)
+        originalSelected: str | None = self._selectedRowPosition
+        replaced: bool = False
+        for index, existing in enumerate(self._calibrationRows):
+            if existing.position == row.position:
+                self._calibrationRows[index] = row
+                replaced = True
+                break
+        if not replaced:
+            self._calibrationRows.append(row)
+        self._selectedRowPosition = row.position
+        saved: bool = self._writeConfigNow()
+        if not saved:
+            self._calibrationRows = originalRows
+            self._selectedRowPosition = originalSelected
+            if refreshTree:
+                self._refreshPositionTreeQuietly()
+            self._setStatus(f"货位 {row.position} 写盘失败，已保留原定位状态")
+            return False
+        if refreshTree:
+            self._refreshPositionTreeQuietly()
+        actionLabel: str = "更新" if replaced else "新增"
+        self._setStatus(
+            f"货位 {row.position} 已{actionLabel}，"
+            f"当前清单 {len(self._calibrationRows)} 条；已即时写入配置文件"
+        )
+        return True
+
     ## @brief 选中货位：载入已有 ROI/5 圆心到画面与输入框
     #  @param event Treeview 选择事件
     def _onPositionSelected(self, event: tk.Event[ttk.Treeview]) -> None:
-        # 换货位/换帧序列，清空实际色缓存避免串味
-        self._clearActualColorCache()
+        if self._suppressPositionSelection:
+            return
         selection: tuple[str, ...] = self._positionTree.selection()
         if not selection:
             return
@@ -2662,6 +2784,21 @@ class CalibrationApp(tk.Tk):
             self._positionTree.item(selection[ARRAY_FIRST_INDEX], "values")
         )
         position: str = str(values[ARRAY_FIRST_INDEX])
+        unsavedPosition: str | None = self._currentUnsavedPosition()
+        if unsavedPosition is not None:
+            answer: bool | None = messagebox.askyesnocancel(
+                "未保存定位",
+                f"货位 {unsavedPosition} 的定位尚未保存，是否保存？",
+            )
+            if answer is None:
+                self._restorePositionTreeSelection(unsavedPosition)
+                self._setStatus("已取消切换货位，当前定位保持不变")
+                return
+            if answer and not self._saveCurrentRowCore(refreshTree=False):
+                self._restorePositionTreeSelection(unsavedPosition)
+                return
+        # 换货位/换帧序列，清空实际色缓存避免串味
+        self._clearActualColorCache()
         self._positionVar.set(position)
         row: CalibrationRow | None = next(
             (item for item in self._calibrationRows if item.position == position), None
@@ -2729,23 +2866,7 @@ class CalibrationApp(tk.Tk):
         ):
             self._setStatus("已取消更新货位，未写入配置文件")
             return
-        replaced: bool = False
-        for index, existing in enumerate(self._calibrationRows):
-            if existing.position == row.position:
-                self._calibrationRows[index] = row
-                replaced = True
-                break
-        if not replaced:
-            self._calibrationRows.append(row)
-        self._selectedRowPosition = row.position
-        self._refreshPositionTree()
-        actionLabel: str = "更新" if replaced else "新增"
-        saved: bool = self._writeConfigNow()
-        self._setStatus(
-            f"货位 {row.position} 已{actionLabel}，"
-            f"当前清单 {len(self._calibrationRows)} 条；"
-            + ("已即时写入配置文件" if saved else "写盘失败，请手工导出")
-        )
+        self._saveCurrentRowCore(refreshTree=True)
 
     ## @brief 把逐路镜头配置同步到镜头配置区（精确反查像素档位下拉项）
     #  @param cameraIndex 物理相机路号
