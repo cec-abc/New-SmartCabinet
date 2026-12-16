@@ -165,6 +165,14 @@ COLOR_CODE_COUNT: int = len(VALID_COLOR_CODES)
 RED_COLOR_CODE: int = 0
 ## @brief 红色环形第二段色相下界
 RED_RING_SECOND_MIN: int = 169
+## @brief 黄绿色号：显示判定边界按实拍调整到 H<=49
+YELLOW_GREEN_COLOR_CODE: int = 2
+## @brief 绿色色号：显示判定边界按实拍调整到 H>=50，避免绿色边缘跳黄绿
+GREEN_COLOR_CODE: int = 3
+## @brief 显示判定黄绿色相上界（实拍绿色右边缘 H=53，原色表边界会误判黄绿）
+DISPLAY_YELLOW_GREEN_H_MAX: int = 49
+## @brief 显示判定绿色相下界
+DISPLAY_GREEN_H_MIN: int = 50
 ## @brief 0~5 号色的界面简称
 COLOR_NAMES: tuple[str, ...] = (
     "红色", "橙色", "黄绿", "绿色", "青绿", "青蓝",
@@ -316,9 +324,9 @@ SWATCH_UNRECOGNIZED_FILL: str = "#808080"
 ## @brief 未识别色号时实际块旁的标注文字
 SWATCH_UNRECOGNIZED_TEXT: str = "未识别"
 ## @brief 显示用实际色识别的基准半径：半径2取内圈5点十字邻域等权投票，需3/5票同色
-ACTUAL_SAMPLE_RADIUS: int = 2
+ACTUAL_SAMPLE_RADIUS: int = 3
 ## @brief 基准未识别时的补充半径：半径3取内圈9点方块邻域等权投票，需6/9票同色
-ACTUAL_FALLBACK_RADIUS: int = 3
+ACTUAL_FALLBACK_RADIUS: int = 4
 ## @brief 实际色号连续确认帧数，末尾连续一致帧数达标才更新稳定显示值
 ACTUAL_CONFIRM_FRAMES: int = 5
 ## @brief 实际色号缓存帧数，保留历史窗口供连续确认判定使用
@@ -450,9 +458,34 @@ def hsvInEntry(hsv: tuple[int, int, int], entry: ColorEntry) -> bool:
     )
 
 
+## @brief 判断 HSV 是否命中显示判定用的颜色区间
+#  @details 仅绿/黄绿边界与生产色表不同：实拍绿色右边缘 H=53 仍属绿块，
+#           原色表把 53 归入黄绿会造成跳色；显示判定改为黄绿 H<=49、绿 H>=50。
+#           其它色号完全复用 hsvInEntry，保证生产口径不被改动。
+#  @param hsv 采样值（H, S, V）
+#  @param entry 颜色条目
+#  @return True 表示显示判定命中该颜色条目
+def hsvInDisplayEntry(hsv: tuple[int, int, int], entry: ColorEntry) -> bool:
+    if entry.code not in (YELLOW_GREEN_COLOR_CODE, GREEN_COLOR_CODE):
+        return hsvInEntry(hsv, entry)
+    if entry.isReserved or not entry.isConfigured:
+        return False
+    hue, saturation, value = hsv
+    if entry.code == YELLOW_GREEN_COLOR_CODE:
+        hueMatches = entry.hMin <= hue <= min(entry.hMax, DISPLAY_YELLOW_GREEN_H_MAX)
+    else:
+        hueMatches = min(entry.hMin, DISPLAY_GREEN_H_MIN) <= hue <= entry.hMax
+    return (
+        hueMatches
+        and entry.sMin <= saturation <= entry.sMax
+        and entry.vMin <= value <= entry.vMax
+    )
+
+
 ## @brief 圆盘内内圈逐像素识别色号并等权投票，含有效像素占比门限
 #  @details 只取内圈圆盘像素（半径按 ACTUAL_CORE_RATIO 收缩）避开色带边缘混色；
 #           命中 0~5 六色的像素每像素计 1 票，同票取小色号；
+#           绿/黄绿采用显示专用边界，避免绿色块边缘 H=53 被硬区间判成黄绿；
 #           命中像素占采样总数不足 RING_VOTE_VALID_RATIO_MIN 判"没认出"，避免少数反光独自胜出；
 #           胜出票数占命中票数不足 confidenceMin 也判"没认出"，
 #           -1 语义由 recognizeColorAt 维持。
@@ -492,7 +525,7 @@ def detectRingColorVote(
                int(pixel[ARRAY_THIRD_INDEX]))
         ## 只给0~5六色编码投票；6~9/reserved 像素视为"非本方案颜色"，不计票
         for code in range(COLOR_CODE_MIN, USABLE_COLOR_MAX + INDEX_STEP):
-            if hsvInEntry(hsv, colors[code]):
+            if hsvInDisplayEntry(hsv, colors[code]):
                 counts[code] = counts.get(code, NUMERIC_MIN) + PIXEL_SPAN
                 break
     totalVotes: int = int(sum(counts.values()))
