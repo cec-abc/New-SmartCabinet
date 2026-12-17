@@ -37,9 +37,9 @@ SUPPORTED_ALERT_TYPES: tuple[str, ...] = (
 RING_CODE_LENGTH: int = 5
 ## @brief 有效色号下界
 COLOR_ID_MIN: int = 0
-## @brief 有效色号上界
-COLOR_ID_MAX: int = 9
-## @brief 缺省空色号；非彩色由调用方先归类为 10，再进入本函数
+## @brief 有效色号上界：只用0~5六色编码
+COLOR_ID_MAX: int = 5
+## @brief 缺省空色号；非彩色由调用方先归类为 10，再进入本函数（10是协议约定的空位色）
 DEFAULT_EMPTY_COLOR_ID: int = 10
 ## @brief 缺省判定位信度下限；与上位机单一来源一致
 DEFAULT_CONFIDENCE_MIN: float = CONFIDENCE_MIN
@@ -64,19 +64,18 @@ def _isColorId(colorId: int) -> bool:
 #  @param actual 实际读出的五个色号；None 表示读不出，非彩色应由调用方归类为 emptyColorId
 #  @param expected 登记的五个期望色号；本函数按 RING_CODE_LENGTH 校验长度
 #  @param emptyColorId 空色号，缺省 10
-#  @param confidenceMin 判定位信度下限；非有限值按低置信处理
+#  @param confidenceMin 判定位信度下限；仅校验有限值，不把有效错码降级为低置信
 #  @return 判定结果
 #  @note 真值表：
 #        1) 实际全为 emptyColorId → ALERT_MISSING；
 #        2) 五位逐位相等 → ALERT_NONE，置信度 1.0；
-#        3) 五位均为 0~9 且有差异 → ALERT_MISPLACED，置信度等于匹配位数/5；
-#        4) 含 None、越界色号（边界色）或置信度低于 confidenceMin → ALERT_LOW_CONFIDENCE。
+#        3) 五位均为 0~9 且有差异 → ALERT_MISPLACED，置信度等于匹配位数/5，可为 0；
+#        4) 含 None、长度非法或越界色号（边界色）→ ALERT_LOW_CONFIDENCE。
 def classifyRingCode(actual: RingRead, expected: tuple[int, ...],
                      emptyColorId: int = DEFAULT_EMPTY_COLOR_ID,
                      confidenceMin: float = DEFAULT_CONFIDENCE_MIN) -> ClassifyResult:
     if not math.isfinite(confidenceMin):
         return ClassifyResult(ALERT_LOW_CONFIDENCE, CONFIDENCE_MIN)
-    threshold = min(max(float(confidenceMin), CONFIDENCE_MIN), CONFIDENCE_MAX)
     if len(actual) != RING_CODE_LENGTH or len(expected) != RING_CODE_LENGTH:
         return ClassifyResult(ALERT_LOW_CONFIDENCE, CONFIDENCE_MIN)
     if all(colorId == emptyColorId for colorId in actual):
@@ -96,8 +95,6 @@ def classifyRingCode(actual: RingRead, expected: tuple[int, ...],
     confidence = matchCount / RING_CODE_LENGTH
     if not math.isfinite(confidence):
         return ClassifyResult(ALERT_LOW_CONFIDENCE, CONFIDENCE_MIN)
-    if confidence < threshold:
-        return ClassifyResult(ALERT_LOW_CONFIDENCE, confidence)
     if matchCount == RING_CODE_LENGTH:
         return ClassifyResult(ALERT_NONE, CONFIDENCE_MAX)
     return ClassifyResult(ALERT_MISPLACED, confidence)

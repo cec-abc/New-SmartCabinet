@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 import re
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from edge.exceptions import EdgeError, ErrorCode
@@ -32,7 +32,7 @@ class MappingItem:
     position: str
     ## @brief 工具编号
     toolId: str
-    ## @brief 5 个色号（0~9）
+    ## @brief 5 个色号（0~5，10为保留空位色）
     colorCodes: tuple[int, ...]
 
 
@@ -41,18 +41,43 @@ class MappingItem:
 class MappingTable:
     ## @brief 映射项列表
     items: tuple[MappingItem, ...]
+    ## @brief 货位号索引；冻结对象初始化后由 __post_init__ 建立
+    _byPosition: dict[str, MappingItem] = field(
+        init=False, repr=False, compare=False, default_factory=dict,
+    )
+    ## @brief 五位色号索引；冻结对象初始化后由 __post_init__ 建立
+    _byColorCodes: dict[tuple[int, ...], MappingItem] = field(
+        init=False, repr=False, compare=False, default_factory=dict,
+    )
+
+    ## @brief 建立只读查找索引，避免120货位逐帧线性扫描
+    #  @return 无
+    def __post_init__(self) -> None:
+        positionIndex: dict[str, MappingItem] = {}
+        colorIndex: dict[tuple[int, ...], MappingItem] = {}
+        for item in self.items:
+            positionIndex[item.position] = item
+            ## 与旧线性查找一致：重复色码时保留首次命中项
+            colorIndex.setdefault(item.colorCodes, item)
+        object.__setattr__(self, "_byPosition", positionIndex)
+        object.__setattr__(self, "_byColorCodes", colorIndex)
 
     ## @brief 按货位号查映射项
     #  @param position 货位号
     #  @return 命中的映射项，未命中为 None
     def byPosition(self, position: str) -> MappingItem | None:
-        for item in self.items:
-            if item.position == position:
-                return item
-        return None
+        return self._byPosition.get(position)
+
+    ## @brief 按五位色环码反查映射项，用于错放时填写实际工具号
+    #  @param colorCodes 实际读出的五位色号，长度须为 5
+    #  @return 唯一命中的映射项；无命中或长度非法返回 None
+    def byColorCodes(self, colorCodes: tuple[int, ...]) -> MappingItem | None:
+        if len(colorCodes) != 5:
+            return None
+        return self._byColorCodes.get(colorCodes)
 
 
-## @brief 从 XML 属性读取单个色号；先判有限（D-19）再确认整数与 0~9 范围
+## @brief 从 XML 属性读取单个色号；先判有限（D-19）再确认整数与 0~5 范围
 #  @param text 色号文本
 #  @param context 报错定位上下文
 #  @return 读取到的色号

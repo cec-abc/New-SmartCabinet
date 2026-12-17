@@ -1,3 +1,0 @@
-roi_id,worker_id,drawer_id,position,tool_id,required_type,marker_id,confidence,rect_x1,rect_y1,rect_x2,rect_y2
-roi_01,1,A-01,A-01-01,C01-T0007,,scissors,0.45,140,210,530,315
-roi_02,2,A-01,A-01-02,C01-T0008,,cup,0.45,50,100,185,205

@@ -2,21 +2,17 @@
 from __future__ import annotations
 
 import math
-import statistics
 from pathlib import Path
+from time import monotonic
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from edge.exceptions import EdgeError, ErrorCode
-from edge.infra.roi_binding_loader import (
-    DETECTION_BOX_FIELD,
-    DETECTION_CLASS_FIELD,
-    DETECTION_CONFIDENCE_FIELD,
-    DETECTION_ROI_FIELD,
-)
 from edge.interfaces.i_camera import FrameImage
 from edge.interfaces.i_logger import ILogger
 from edge.interfaces.i_recognition_engine import DetectionItem, IRecognitionEngine
 from edge.modules.recognition.color_ring_decision import (
+    COLOR_ID_MAX,
+    COLOR_ID_MIN,
     DEFAULT_CONFIDENCE_MIN,
     DEFAULT_EMPTY_COLOR_ID,
     RING_CODE_LENGTH,
@@ -25,13 +21,22 @@ from edge.modules.recognition.color_ring_decision import (
     buildRingAckItem,
     classifyRingCode,
 )
+from edge.modules.recognition.color_sampling import sampleRingColor
 from edge.modules.recognition.recognition_utils import (
+    ALERT_MISPLACED,
     ALERT_MISSING,
+    ALERT_NONE,
+    ALERT_UNKNOWN,
     CONFIDENCE_MAX,
     CONFIDENCE_MIN,
+    DETECTION_BOX_FIELD,
+    DETECTION_CLASS_FIELD,
+    DETECTION_CONFIDENCE_FIELD,
+    DETECTION_ROI_FIELD,
     POSITION_FIELD,
     TOOL_ID_FIELD,
     AckItem,
+    buildAckItem,
 )
 
 if TYPE_CHECKING:
@@ -73,10 +78,40 @@ IMAGE_HEIGHT_INDEX: int = 0
 IMAGE_WIDTH_INDEX: int = 1
 ## @brief 像素索引步长
 PIXEL_STEP: int = 1
+## @brief numpy数组第一维下标
+ARRAY_FIRST_INDEX: int = 0
+## @brief 色环采样内圈比例：只取半径该比例以内的像素，避开边缘与底色交界
+DEFAULT_RING_CORE_RATIO: float = 0.6
+## @brief 色环区域清晰度下限（拉普拉斯方差）；0 表示不检查，须现场实测后注入
+DEFAULT_MIN_SHARPNESS: float = 0.0
 ## @brief 无 cv2 属性时的解码标志兜底值
 FALLBACK_IMREAD_COLOR: int = 1
 ## @brief 无 cv2 属性时的 BGR 转 HSV 标志兜底值
 FALLBACK_COLOR_BGR2HSV: int = 40
+## @brief 共享采样口径默认值：命中像素占采样像素比例下限
+DEFAULT_VALID_RATIO_MIN: float = 0.6
+## @brief 共享采样口径默认值：基准采样半径（配置像素）
+DEFAULT_SAMPLE_RADIUS: int = 3
+## @brief 共享采样口径默认值：兜底采样半径（配置像素）
+DEFAULT_FALLBACK_RADIUS: int = 4
+## @brief 共享采样口径默认值：色号匹配策略
+DEFAULT_MATCH_POLICY: str = "display_stable"
+## @brief 合法色号匹配策略集合
+VALID_MATCH_POLICIES: tuple[str, ...] = ("display_stable", "palette_strict")
+## @brief 色号对应颜色名称，仅用于日志，不参与协议与判定
+COLOR_NAMES: tuple[str, ...] = ("红", "橙", "黄绿", "绿", "青绿", "青蓝")
+## @brief 秒转毫秒系数
+MILLISECONDS_PER_SECOND: int = 1000
+## @brief 色环序号下界，用于日志
+RING_INDEX_MIN: int = 1
+## @brief 每轮强制打印色环明细的重点货位；生产仅这些货位打印逐环明细
+TRACKED_COLOR_POSITIONS: frozenset[str] = frozenset({
+    "01-31", "01-03", "01-01", "01-04", "01-05",
+})
+## @brief 仅在tool_id为空时输出HSV诊断的货位；用于现场纠偏采样边界
+EMPTY_TOOL_HSV_POSITIONS: frozenset[str] = frozenset({
+    "01-01", "01-02", "01-05", "01-06", "01-07",
+})
 
 
 ## @brief 单帧解码与缩放上下文：集中承载缩放系数、尺寸与可选图像处理库对象
@@ -117,21 +152,58 @@ class ColorRingEngine(IRecognitionEngine):
     #  @param configDir 配置目录；为空时由 loadModel 的 path 提供
     #  @param logger 可选日志器
     #  @param confidenceMin 采样一致率下限与判定位信度下限，构造注入避免魔法数字
+    #  @param ringCoreRatio 色环采样内圈比例，取 (0,1]；内圈避开边缘底色交界，默认 0.6
+    #  @param minSharpness 色环区域清晰度下限（拉普拉斯方差）；小于等于 0 表示不检查
+    #  @param validRatioMin 命中像素占采样像素的比例下限，[0,1]
+    #  @param sampleRadius 基准采样半径（配置像素），按缩放系数换算到当前帧
+    #  @param fallbackRadius 兜底采样半径（配置像素），不小于基准半径
+    #  @param matchPolicy 共享色号匹配策略（display_stable / palette_strict）
     #  @return 无
     def __init__(self, configDir: str = "",
                  logger: ILogger | None = None,
-                 confidenceMin: float = DEFAULT_CONFIDENCE_MIN) -> None:
+                 confidenceMin: float = DEFAULT_CONFIDENCE_MIN,
+                 ringCoreRatio: float = DEFAULT_RING_CORE_RATIO,
+                 minSharpness: float = DEFAULT_MIN_SHARPNESS,
+                 validRatioMin: float = DEFAULT_VALID_RATIO_MIN,
+                 sampleRadius: int = DEFAULT_SAMPLE_RADIUS,
+                 fallbackRadius: int = DEFAULT_FALLBACK_RADIUS,
+                 matchPolicy: str = DEFAULT_MATCH_POLICY) -> None:
         if not math.isfinite(confidenceMin):
             raise EdgeError(ErrorCode.CONFIG, "色环判定位信度下限必须是有限数")
+        if not math.isfinite(ringCoreRatio) or not 0 < ringCoreRatio <= 1:
+            raise EdgeError(ErrorCode.CONFIG, "色环采样内圈比例必须是 (0,1] 之间的有限数")
+        if not math.isfinite(minSharpness):
+            raise EdgeError(ErrorCode.CONFIG, "色环清晰度下限必须是有限数")
+        if not math.isfinite(validRatioMin) or not 0 <= validRatioMin <= 1:
+            raise EdgeError(ErrorCode.CONFIG, "色环有效像素占比下限必须是 [0,1] 之间的有限数")
+        if (not math.isfinite(sampleRadius)
+                or float(int(sampleRadius)) != sampleRadius
+                or not 1 <= sampleRadius <= 20):
+            raise EdgeError(ErrorCode.CONFIG, "色环基准采样半径必须是 1~20 的整数")
+        if (not math.isfinite(fallbackRadius)
+                or float(int(fallbackRadius)) != fallbackRadius
+                or not 1 <= fallbackRadius <= 30):
+            raise EdgeError(ErrorCode.CONFIG, "色环兜底采样半径必须是 1~30 的整数")
+        if fallbackRadius < sampleRadius:
+            raise EdgeError(ErrorCode.CONFIG, "色环兜底采样半径不能小于基准采样半径")
+        if matchPolicy not in VALID_MATCH_POLICIES:
+            raise EdgeError(ErrorCode.CONFIG, f"色环匹配策略非法: {matchPolicy}")
         self._configDir: str = configDir
         self._logger: ILogger | None = logger
         self._confidenceMin: float = min(
             max(float(confidenceMin), CONFIDENCE_MIN), CONFIDENCE_MAX,
         )
+        self._ringCoreRatio: float = float(ringCoreRatio)
+        self._minSharpness: float = float(minSharpness)
+        self._validRatioMin: float = float(validRatioMin)
+        self._sampleRadius: int = int(sampleRadius)
+        self._fallbackRadius: int = int(fallbackRadius)
+        self._matchPolicy: str = matchPolicy
         self._palette: ColorPalette | None = None
         self._geometry: RingGeometry | None = None
         self._mapping: MappingTable | None = None
         self._loaded: bool = False
+        self._imageLibraries: tuple[Any, Any] | None = None
 
     ## @brief 装载三份色环配置；同一实例重复调用幂等
     #  @param path 配置目录；构造未给 configDir 时以本参数为准
@@ -160,11 +232,62 @@ class ColorRingEngine(IRecognitionEngine):
             raise EdgeError(
                 ErrorCode.CONFIG, f"色环配置装载失败: {error}",
             ) from error
+        self._validateTables(palette, geometry, mapping)
         self._palette = palette
         self._geometry = geometry
         self._mapping = mapping
         self._loaded = True
+        ## 启动期预热图像库，避免10个worker首次识别时并发导入
+        self._loadImageLibraries()
         self._logInfo("色环配置装载完成")
+
+    ## @brief 三表强一致校验：色表覆盖 0~5 与保留空位色、货位集合双向一致且逐位同色号
+    #  @param palette 调色板
+    #  @param geometry 环几何
+    #  @param mapping 映射表
+    #  @return 无
+    #  @raises EdgeError 任一维度不一致时抛 CONFIG，消息指出第一个不一致货位
+    def _validateTables(self, palette: ColorPalette, geometry: RingGeometry,
+                        mapping: MappingTable) -> None:
+        colorIds = {spec.id for spec in palette.colors}
+        requiredIds = set(range(COLOR_ID_MIN, COLOR_ID_MAX + 1))
+        missingIds = sorted(requiredIds - colorIds)
+        if missingIds:
+            raise EdgeError(
+                ErrorCode.CONFIG, f"三表强一致校验失败：调色板缺少色号 {missingIds}",
+            )
+        reserved = palette.reservedId
+        if not isinstance(reserved, int) or reserved in requiredIds or reserved < 0:
+            raise EdgeError(
+                ErrorCode.CONFIG, f"三表强一致校验失败：保留空位色非法 {reserved}",
+            )
+        geometryCodes: dict[str, tuple[int, ...]] = {}
+        for camera in geometry.cameras:
+            for position in camera.positions:
+                geometryCodes[position.position] = tuple(
+                    ring.colorIndex
+                    for ring in sorted(position.rings, key=lambda ring: ring.index)
+                )
+        mappingCodes = {item.position: item.colorCodes for item in mapping.items}
+        for position in geometryCodes:
+            if position not in mappingCodes:
+                raise EdgeError(
+                    ErrorCode.CONFIG,
+                    f"三表强一致校验失败：货位 {position} 在映射表中缺失",
+                )
+            if mappingCodes[position] != geometryCodes[position]:
+                raise EdgeError(
+                    ErrorCode.CONFIG,
+                    f"三表强一致校验失败：货位 {position} 色号不一致，"
+                    f"geometry={geometryCodes[position]} "
+                    f"mapping={mappingCodes[position]}",
+                )
+        for position in mappingCodes:
+            if position not in geometryCodes:
+                raise EdgeError(
+                    ErrorCode.CONFIG,
+                    f"三表强一致校验失败：货位 {position} 在环几何中缺失",
+                )
 
     ## @brief 兼容 IRecognitionEngine 的全图推理入口
     #  @param image JPEG 图像字节
@@ -177,10 +300,28 @@ class ColorRingEngine(IRecognitionEngine):
             workerId = int(camera.workerId)
             self._logInfo(f"色环全图识别 workerId={workerId}")
             for position in camera.positions:
+                ## 未标定骨架货位不参与识别
+                if not position.isCalibration:
+                    continue
                 detections.append(self._detectionItemOf(
                     self._recognizePosition(palette, mapping, frame, position),
                 ))
         return detections
+
+    ## @brief 按 worker 生成离线降级四键条目，替代旧 roi_binding.csv 降级源
+    #  @param workerId 采集线程编号
+    #  @return 该 worker 已标定货位的未识别条目；未装载或非法 worker 返回空列表
+    def degradedItemsForWorker(self, workerId: int) -> list[AckItem]:
+        try:
+            _palette, geometry, _mapping = self._ensureLoaded()
+            camera = geometry.byWorker(self._toWorkerId(workerId))
+        except EdgeError:
+            return []
+        return [
+            buildAckItem(position.position, "", CONFIDENCE_MIN, ALERT_UNKNOWN)
+            for position in camera.positions
+            if position.isCalibration
+        ]
 
     ## @brief 按 worker 直接产出协议四键条目
     #  @param image JPEG 图像字节
@@ -188,19 +329,170 @@ class ColorRingEngine(IRecognitionEngine):
     #  @return 恰好四键的协议条目列表
     def recognizeFrameByWorker(self, image: FrameImage,
                                workerId: int) -> list[AckItem]:
+        startedAt = monotonic()
         palette, geometry, mapping = self._ensureLoaded()
         worker = self._toWorkerId(workerId)
         camera = geometry.byWorker(worker)
         if camera is None:
             return []
+        decodeStart = monotonic()
         frame = self._decodeFrame(image, geometry)
-        return [
-            buildRingAckItem(
+        decodeMs = (monotonic() - decodeStart) * MILLISECONDS_PER_SECOND
+        sampleStart = monotonic()
+        ackItems: list[AckItem] = []
+        normalCount: int = 0
+        abnormalCount: int = 0
+        coverage: list[str] = []
+        for position in camera.positions:
+            ## 未标定骨架货位不参与识别
+            if not position.isCalibration:
+                continue
+            detected = self._recognizePosition(palette, mapping, frame, position)
+            isTracked = detected.position in TRACKED_COLOR_POSITIONS
+            if detected.result.alertType == ALERT_NONE:
+                normalCount += 1
+            else:
+                ## 120 货位规模下逐条打印会拖慢识别；仅异常货位输出颜色明细
+                abnormalCount += 1
+            if isTracked:
+                ## 仅重点货位每轮输出5环明细；其它异常由汇总计数与ACK字段体现，避免日志开销
+                self._logRingColors(worker, detected)
+            if (
+                detected.position in EMPTY_TOOL_HSV_POSITIONS
+                and not detected.toolId
+            ):
+                ## 目标货位明确有工具；空工具号时补打实际HSV，供现场纠偏
+                self._logEmptyToolHsv(worker, palette, frame, position, detected)
+            ackItems.append(buildRingAckItem(
                 detected.position, detected.toolId, detected.result,
+            ))
+            coverage.append(
+                f"{detected.position}:{detected.result.alertType}:"
+                + "/".join(self._colorLabel(code) for code in detected.ringCodes)
             )
-            for position in camera.positions
-            for detected in [self._recognizePosition(palette, mapping, frame, position)]
-        ]
+        sampleMs = (monotonic() - sampleStart) * MILLISECONDS_PER_SECOND
+        totalMs = (monotonic() - startedAt) * MILLISECONDS_PER_SECOND
+        self._logInfo(
+            f"worker={worker} 色环识别耗时: 解码={decodeMs:.2f}ms "
+            f"采样判定={sampleMs:.2f}ms 合计={totalMs:.2f}ms "
+            f"货位={len(ackItems)} 环数={len(ackItems) * RING_CODE_LENGTH} "
+            f"正常={normalCount} 异常={abnormalCount}",
+        )
+        self._logInfo(
+            f"worker={worker} 本轮采样覆盖: "
+            + " ".join(coverage)
+        )
+        return ackItems
+
+    ## @brief 输出单货位五个色环的期望色/实际色，便于现场核对
+    #  @param workerId 采集线程编号
+    #  @param detected 单货位识别中间结果
+    #  @return 无
+    def _logRingColors(self, workerId: int, detected: RingDetection) -> None:
+        parts: list[str] = []
+        for ringIndex, (actualCode, expectedCode) in enumerate(
+            zip(detected.ringCodes, detected.expectedCodes), start=RING_INDEX_MIN,
+        ):
+            parts.append(
+                f"环{ringIndex}:期望{self._colorLabel(expectedCode)}"
+                f"/实际{self._colorLabel(actualCode)}"
+            )
+        self._logInfo(
+            f"worker={workerId} 货位 {detected.position} 色环颜色 "
+            + " ".join(parts)
+            + f" 判定={detected.result.alertType} 置信度={detected.result.confidence:.2f}",
+        )
+
+    ## @brief 目标货位空工具号时输出五环实际HSV与期望HSV范围
+    #  @param workerId 采集线程编号
+    #  @param palette 调色板
+    #  @param frame 当前帧上下文
+    #  @param position 货位几何
+    #  @param detected 单货位识别中间结果
+    #  @return 无
+    def _logEmptyToolHsv(self, workerId: int, palette: ColorPalette,
+                         frame: FrameContext, position: PositionGeometry,
+                         detected: RingDetection) -> None:
+        details: list[str] = []
+        rings = sorted(position.rings, key=lambda ring: ring.index)
+        for ringIndex, (ring, actualCode, expectedCode) in enumerate(
+            zip(rings, detected.ringCodes, detected.expectedCodes),
+            start=RING_INDEX_MIN,
+        ):
+            hsv = self._medianHsvAtRing(frame, ring)
+            expectedRange = self._expectedHsvRange(palette, expectedCode)
+            details.append(
+                f"环{ringIndex}:期望{self._colorLabel(expectedCode)}"
+                f"{expectedRange}/实际{self._colorLabel(actualCode)}"
+                f"/HSV={hsv}"
+            )
+        self._logInfo(
+            f"worker={workerId} 货位 {detected.position} 空工具号HSV诊断 "
+            + " ".join(details)
+            + f" 判定={detected.result.alertType} "
+            + f"置信度={detected.result.confidence:.2f}",
+        )
+
+    ## @brief 取单环采样圆的HSV中值；只用于空工具号诊断，不参与判定
+    #  @param frame 当前帧上下文
+    #  @param ring 色环几何
+    #  @return (H,S,V) 中值；无像素时为 None
+    def _medianHsvAtRing(self, frame: FrameContext,
+                         ring: RingSpec) -> tuple[int, int, int] | None:
+        cx = self._finiteNumber(ring.cx * frame.scaleX, "缩放圆心 x")
+        cy = self._finiteNumber(ring.cy * frame.scaleY, "缩放圆心 y")
+        minScale = min(frame.scaleX, frame.scaleY)
+        radius = self._finiteNumber(
+            self._sampleRadius * minScale * self._ringCoreRatio,
+            "诊断采样半径",
+        )
+        if radius <= 0:
+            return None
+        left = max(0, math.floor(cx - radius))
+        top = max(0, math.floor(cy - radius))
+        right = min(frame.imageWidth - PIXEL_STEP, math.ceil(cx + radius))
+        bottom = min(frame.imageHeight - PIXEL_STEP, math.ceil(cy + radius))
+        if left > right or top > bottom:
+            return None
+        gridY, gridX = frame.numpy.ogrid[top:bottom + 1, left:right + 1]
+        mask = (gridX - cx) ** 2 + (gridY - cy) ** 2 <= radius ** 2
+        pixels = frame.hsv[top:bottom + 1, left:right + 1][mask]
+        if len(pixels) == 0:
+            return None
+        median = frame.numpy.median(pixels, axis=ARRAY_FIRST_INDEX).astype(int)
+        return (int(median[HUE_INDEX]), int(median[SATURATION_INDEX]),
+                int(median[VALUE_INDEX]))
+
+    ## @brief 取期望色号在色表中的HSV闭区间文本
+    #  @param palette 调色板
+    #  @param expectedCode 期望色号
+    #  @return 区间文本；未命中色表时返回空串
+    def _expectedHsvRange(self, palette: ColorPalette,
+                          expectedCode: int | None) -> str:
+        if expectedCode is None:
+            return ""
+        spec = next(
+            (item for item in palette.colors if int(item.id) == expectedCode),
+            None,
+        )
+        if spec is None:
+            return ""
+        return (
+            f"[H{spec.hMin}-{spec.hMax} S{spec.sMin}-{spec.sMax} "
+            f"V{spec.vMin}-{spec.vMax}]"
+        )
+
+    ## @brief 把色号转成日志文本；空位/未识别单独标注
+    #  @param code 色号或 None
+    #  @return 日志文本
+    def _colorLabel(self, code: int | None) -> str:
+        if code is None:
+            return "未识别"
+        if code == DEFAULT_EMPTY_COLOR_ID:
+            return "空位"
+        if 0 <= code < len(COLOR_NAMES):
+            return f"{code}{COLOR_NAMES[code]}"
+        return f"{code}越界"
 
     ## @brief 读取三份已装载配置；未装载态统一抛 CONFIG
     #  @return (调色板, 几何, 映射)
@@ -225,6 +517,8 @@ class ColorRingEngine(IRecognitionEngine):
     ## @brief 载入可选图像处理库；缺失时按配置不可用抛 CONFIG
     #  @return (cv2 模块, numpy 模块)
     def _loadImageLibraries(self) -> tuple[Any, Any]:
+        if self._imageLibraries is not None:
+            return self._imageLibraries
         try:
             import cv2  # type: ignore
         except ImportError as error:
@@ -237,7 +531,8 @@ class ColorRingEngine(IRecognitionEngine):
             raise EdgeError(
                 ErrorCode.CONFIG, "未安装数值计算库 numpy，色环识别不可用",
             ) from error
-        return cv2, numpy
+        self._imageLibraries = (cv2, numpy)
+        return self._imageLibraries
 
     ## @brief 解码 JPEG 并转 HSV，计算缩放上下文
     #  @param image JPEG 图像字节
@@ -246,7 +541,7 @@ class ColorRingEngine(IRecognitionEngine):
     def _decodeFrame(self, image: FrameImage,
                      geometry: RingGeometry) -> FrameContext:
         cv2, numpy = self._loadImageLibraries()
-        buffer = numpy.frombuffer(bytearray(image), dtype=numpy.uint8)
+        buffer = numpy.frombuffer(image, dtype=numpy.uint8)
         imreadFlag = getattr(cv2, "IMREAD_COLOR", FALLBACK_IMREAD_COLOR)
         frame = cv2.imdecode(buffer, imreadFlag)
         if frame is None:
@@ -278,7 +573,8 @@ class ColorRingEngine(IRecognitionEngine):
     def _recognizePosition(self, palette: ColorPalette, mapping: MappingTable,
                            frame: FrameContext,
                            position: PositionGeometry) -> RingDetection:
-        ringCodes = self._samplePosition(palette, frame, position)
+        rings = sorted(position.rings, key=lambda ring: ring.index)
+        ringCodes = self._sampleRings(palette, frame, rings)
         item = mapping.byPosition(position.position)
         box = self._boxOfPosition(position, frame)
         if item is None:
@@ -287,12 +583,38 @@ class ColorRingEngine(IRecognitionEngine):
                 ClassifyResult(ALERT_MISSING, CONFIDENCE_MIN),
                 ringCodes, (), box,
             )
+        ## 期望色号以 mapping.colorCodes 为准（上位机下发业务权威）；两源不一致时记日志提示
+        geometryCodes: tuple[int, ...] = tuple(
+            ring.colorIndex for ring in rings
+        )
+        if item.colorCodes != geometryCodes:
+            self._logInfo(
+                f"货位 {position.position} 色号双源不一致：geometry={geometryCodes} "
+                f"mapping={item.colorCodes}，按 mapping 判定"
+            )
         result = classifyRingCode(
             ringCodes, item.colorCodes, DEFAULT_EMPTY_COLOR_ID,
             self._confidenceMin,
         )
+        ## 与上位机口径对齐：仅 none 用期望工具号；misplaced 用实际色码反查；
+        ## missing/low_confidence 不报具体工具号，避免上位机误判货位有工具。
+        toolId: str = ""
+        if result.alertType == ALERT_NONE:
+            toolId = item.toolId
+        elif result.alertType == ALERT_MISPLACED:
+            actualCodes: tuple[int, ...] = tuple(
+                code for code in ringCodes if isinstance(code, int)
+            )
+            actualItem = mapping.byColorCodes(actualCodes)
+            if actualItem is not None:
+                toolId = actualItem.toolId
+            else:
+                self._logInfo(
+                    f"货位 {position.position} 色环错放但无映射命中："
+                    f"actual={actualCodes}，tool_id 留空"
+                )
         return RingDetection(
-            position.position, item.toolId, result,
+            position.position, toolId, result,
             ringCodes, item.colorCodes, box,
         )
 
@@ -301,9 +623,8 @@ class ColorRingEngine(IRecognitionEngine):
     #  @param frame 帧上下文
     #  @param position 货位几何
     #  @return 五个色号读数
-    def _samplePosition(self, palette: ColorPalette, frame: FrameContext,
-                        position: PositionGeometry) -> RingRead:
-        rings = sorted(position.rings, key=lambda ring: ring.index)
+    def _sampleRings(self, palette: ColorPalette, frame: FrameContext,
+                     rings: tuple[RingSpec, ...] | list[RingSpec]) -> RingRead:
         codes: list[int | None] = [
             self._sampleOneRing(palette, frame, ring) for ring in rings
         ]
@@ -311,50 +632,58 @@ class ColorRingEngine(IRecognitionEngine):
             codes.append(DEFAULT_EMPTY_COLOR_ID)
         return tuple(codes[:RING_CODE_LENGTH])
 
-    ## @brief 单个色环的半径内采样与中位色号归一
+    ## @brief 单个色环的共享口径采样：内圈圆盘等权投票，首次不可信时按兜底半径重采
     #  @param palette 调色板
     #  @param frame 帧上下文
     #  @param ring 色环几何（单路原图坐标）
-    #  @return 中位色号；无匹配色号 / 一致性不足归一为 DEFAULT_EMPTY_COLOR_ID，
-    #          环形区域完全越界 / 无像素时返回 None
+    #  @return 票选色号；无匹配色号 / 一致性不足归一为 DEFAULT_EMPTY_COLOR_ID，
+    #          两次采样均无像素 / 越界时返回 None
     def _sampleOneRing(self, palette: ColorPalette, frame: FrameContext,
                        ring: RingSpec) -> int | None:
         cx = self._finiteNumber(ring.cx * frame.scaleX, "缩放圆心 x")
         cy = self._finiteNumber(ring.cy * frame.scaleY, "缩放圆心 y")
-        radius = self._finiteNumber(
-            ring.radius * min(frame.scaleX, frame.scaleY), "缩放半径",
+        minScale = min(frame.scaleX, frame.scaleY)
+        baseRadius = self._finiteNumber(
+            self._sampleRadius * minScale, "缩放基准采样半径",
         )
-        left = max(0, math.floor(cx - radius))
-        top = max(0, math.floor(cy - radius))
-        right = min(frame.imageWidth - PIXEL_STEP, math.ceil(cx + radius))
-        bottom = min(frame.imageHeight - PIXEL_STEP, math.ceil(cy + radius))
-        if left > right or top > bottom:
+        if self._minSharpness > 0:
+            ## 只在内圈外接矩形上算清晰度：圆外四角是底色，计入会抬高方差导致失焦漏检。
+            ## 失焦时该环归一为空位色：部分环失焦判低置信，全部环失焦判未检出，均不硬判错色。
+            coreRadius = baseRadius * self._ringCoreRatio
+            coreLeft = max(0, math.floor(cx - coreRadius))
+            coreTop = max(0, math.floor(cy - coreRadius))
+            coreRight = min(frame.imageWidth - PIXEL_STEP, math.ceil(cx + coreRadius))
+            coreBottom = min(frame.imageHeight - PIXEL_STEP, math.ceil(cy + coreRadius))
+            if coreLeft <= coreRight and coreTop <= coreBottom:
+                coreV = frame.hsv[
+                    coreTop:coreBottom + PIXEL_STEP,
+                    coreLeft:coreRight + PIXEL_STEP,
+                    VALUE_INDEX,
+                ]
+                if int(coreV.size) > 0:
+                    gray = frame.numpy.array(coreV, dtype=frame.numpy.float64)
+                    cv2, _numpy = self._loadImageLibraries()
+                    sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+                    if not math.isfinite(sharpness) or sharpness < self._minSharpness:
+                        return DEFAULT_EMPTY_COLOR_ID
+        first = sampleRingColor(
+            frame.hsv, cx, cy, baseRadius, palette.colors,
+            self._ringCoreRatio, self._confidenceMin, self._validRatioMin,
+            self._matchPolicy,
+        )
+        if first.code is not None:
+            return first.code
+        fallbackRadius = self._finiteNumber(
+            self._fallbackRadius * minScale, "缩放兜底采样半径",
+        )
+        second = sampleRingColor(
+            frame.hsv, cx, cy, fallbackRadius, palette.colors,
+            self._ringCoreRatio, self._confidenceMin, self._validRatioMin,
+            self._matchPolicy,
+        )
+        if first.total == 0 and second.total == 0:
             return None
-        gridY, gridX = frame.numpy.ogrid[
-            top:bottom + PIXEL_STEP, left:right + PIXEL_STEP
-        ]
-        offsetX = gridX - cx
-        offsetY = gridY - cy
-        mask = offsetX * offsetX + offsetY * offsetY <= radius * radius
-        region = frame.hsv[top:bottom + PIXEL_STEP, left:right + PIXEL_STEP]
-        pixels = region[mask]
-        if int(pixels.size) == 0:
-            return None
-        colorIds: list[int] = []
-        for pixel in pixels:
-            hue = int(pixel[HUE_INDEX])
-            saturation = int(pixel[SATURATION_INDEX])
-            value = int(pixel[VALUE_INDEX])
-            colorId = palette.colorOf(hue, saturation, value)
-            if colorId is not None:
-                colorIds.append(colorId)
-        if not colorIds:
-            return DEFAULT_EMPTY_COLOR_ID
-        medianId = int(statistics.median_low(colorIds))
-        agreement = sum(1 for code in colorIds if code == medianId) / len(colorIds)
-        if not math.isfinite(agreement) or agreement < self._confidenceMin:
-            return DEFAULT_EMPTY_COLOR_ID
-        return medianId
+        return second.code if second.code is not None else DEFAULT_EMPTY_COLOR_ID
 
     ## @brief 取缩放后的 ROI 四角点作为检测框，恒等包含于 ROI
     #  @param position 货位几何

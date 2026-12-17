@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock
 from time import monotonic
 
 from edge.base.base_thread import BaseThread
@@ -42,6 +42,8 @@ FRAME_FILE_EXTENSION: str = ".jpg"
 FRAME_GLOB_PATTERN: str = "*.jpg"
 ## @brief 请求驱动模式下，一轮取帧失败后的重试次数；仍失败回睡等待超时降级兜底
 EMPTY_FRAME_RETRY_COUNT: int = 3
+## @brief 秒转毫秒系数
+MILLISECONDS_PER_SECOND: int = 1000
 
 ## @brief 相机就绪回调；参数为线程编号
 DevicesReadyCallback = Callable[[int], None]
@@ -131,6 +133,8 @@ class CaptureWorker(BaseThread):
         self._lastReopenAt: list[float] = [0.0] * len(cameras)
         ## @brief 请求驱动唤醒事件；新请求到达时置位，worker 从睡眠中被唤醒抓一轮
         self._wakeEvent: Event = Event()
+        ## @brief 请求标识锁；防止上一轮收尾清掉落盘期间到达的新请求
+        self._requestLock: Lock = Lock()
 
     ## @brief 线程主流程：开本组相机、等定焦完成、等镜头稳定、循环取帧、关本组相机
     #  @return 无
@@ -245,6 +249,7 @@ class CaptureWorker(BaseThread):
     ## @brief 抓一轮帧；单摄返回长度 1，双摄返回长度 2（左前右后）
     #  @return 本轮帧元组；任一路为空返回 None
     def captureOnce(self) -> tuple[bytes, ...] | None:
+        startedAt = monotonic()
         frames: list[FrameImage] = []
         for camera in self._cameras:
             ## 未就绪的路直接跳过，不依赖各设备 readFrame 是否自检 opened；
@@ -264,6 +269,14 @@ class CaptureWorker(BaseThread):
             return None
         ## 取到帧说明该路恢复，空帧计数归零
         self.emptyFrameCount = 0
+        if self._logger is not None:
+            captureMs = (monotonic() - startedAt) * MILLISECONDS_PER_SECOND
+            byteText = ", ".join(str(len(frame)) for frame in frames)
+            self._logger.info(
+                MODULE_NAME,
+                f"worker={self._workerId} 采集耗时={captureMs:.2f}ms "
+                f"帧字节=[{byteText}] req={self._requestId or '-'}",
+            )
         return tuple(frames)
 
     ## @brief 切换本线程服务的请求标识并唤醒睡眠线程；上位机换一轮扫描时由采集门面下发
@@ -271,7 +284,8 @@ class CaptureWorker(BaseThread):
     #  @return 无
     #  @note 请求驱动口径：赋值后置位唤醒事件，睡眠中的线程立刻醒来抓一轮
     def setRequestId(self, requestId: str) -> None:
-        self._requestId = requestId
+        with self._requestLock:
+            self._requestId = requestId
         self._wakeEvent.set()
 
     ## @brief 本轮帧落盘：单摄只写一张，双摄左右各写一张（文件名保持不变）
@@ -367,12 +381,20 @@ class CaptureWorker(BaseThread):
                 if not self._waitForWake():
                     return
                 continue
-            processingId = self._requestId
+            processingId = self.takeRequestId()
+            if not processingId:
+                continue
             frames = self._grabWithRetry()
             if frames is not None:
                 self._publishFrames(frames, processingId)
-            ## 本轮已归属该请求：清空标识进入休眠，杜绝同一请求被重复触发推理
+
+    ## @brief 原子取走当前请求标识；取空后新请求可由下一次 setRequestId 写入
+    #  @return 当前请求标识，空串表示无请求
+    def takeRequestId(self) -> str:
+        with self._requestLock:
+            requestId = self._requestId
             self._requestId = ""
+        return requestId
 
     ## @brief 睡眠等待新请求唤醒或停机；超时醒来只查停机，不抓帧
     #  @return 继续运行返回 True；停机返回 False
@@ -399,13 +421,26 @@ class CaptureWorker(BaseThread):
     #  @param requestId 本轮归属的上位机请求标识
     #  @return 无
     def _publishFrames(self, frames: tuple[bytes, ...], requestId: str) -> None:
+        startedAt = monotonic()
         if self._frameSink is not None:
             self._frameSink.onFrameCaptured(self._workerId, frames, requestId)
+        callbackMs = (monotonic() - startedAt) * MILLISECONDS_PER_SECOND
+        saveMs = 0.0
         if self._saveEnabled:
             ## 循环流式采集每轮换一批文件，保护集合只留本轮，避免集合无限增长
             self._currentFiles.clear()
+            saveStartedAt = monotonic()
             self.saveFrames(frames, self._clock())
+            saveMs = (monotonic() - saveStartedAt) * MILLISECONDS_PER_SECOND
             self.checkRollStorage()
+        if self._logger is not None:
+            totalMs = (monotonic() - startedAt) * MILLISECONDS_PER_SECOND
+            self._logger.info(
+                MODULE_NAME,
+                f"worker={self._workerId} 分发耗时: 帧回调={callbackMs:.2f}ms "
+                f"落盘={saveMs:.2f}ms 合计={totalMs:.2f}ms "
+                f"落盘开关={'开' if self._saveEnabled else '关'} req={requestId}",
+            )
         if self._successReported:
             return
         self._successReported = True

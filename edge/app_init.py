@@ -1,7 +1,6 @@
 """应用装配：只做 new + 注入 + 返回，不写业务流程。"""
 from __future__ import annotations
 
-import atexit
 import math
 import os
 import re
@@ -9,12 +8,10 @@ import shutil
 import sys
 import xml.etree.ElementTree as ElementTree
 from collections.abc import Callable, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FutureTimeoutError
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from threading import BoundedSemaphore, Event, Lock
+from threading import Event, Lock
 from time import monotonic
 from typing import Any
 
@@ -35,48 +32,20 @@ from edge.control.edge_control import (
 )
 from edge.control.edge_dispatch_thread import EdgeDispatchThread
 from edge.exceptions import EdgeError, ErrorCode
+from edge.infra.color_ring_config_provider import (
+    loadColorRingRuntimeConfig,
+)
 from edge.infra.config_manager import IniConfigManager
 from edge.infra.log_manager import LogManager
-from edge.infra.roi_binding_loader import (
-    DEFAULT_CONFIDENCE,
-    RoiBindingLoader,
-    RoiBindingRow,
-)
 from edge.interfaces.i_camera import ICameraDevice
 from edge.interfaces.i_config import IConfig
 from edge.interfaces.i_frame_sink import IFrameSink
 from edge.interfaces.i_logger import ILogger
-from edge.interfaces.i_recognition_engine import DetectionItem, IRecognitionEngine
+from edge.interfaces.i_recognition_engine import IRecognitionEngine
 from edge.interfaces.i_sinks import DecodedSignal, ICaptureSink
 from edge.interfaces.i_socket import ISocket
 from edge.modules.recognition.color_ring_engine import ColorRingEngine
 from edge.modules.recognition.recognition_controller import RecognitionController
-from edge.modules.recognition.recognition_modes import (
-    DEDUP_STRATEGIES,
-    DEFAULT_DEDUP_STRATEGY,
-    DEFAULT_RECOGNITION_MODE,
-    RECOGNITION_MODES,
-)
-from edge.modules.recognition.recognition_stitcher import (
-    FrameStitcher,
-    buildFrameStitcher,
-)
-from edge.modules.recognition.recognition_utils import (
-    ALERT_UNKNOWN,
-    ClassItemMap,
-    FrameLoader,
-    RoiBindMap,
-    RoiConfig,
-    TimeoutRunner,
-    buildAckItem,
-)
-from edge.modules.recognition.recognition_yolo_engine import (
-    DEFAULT_BACKEND as DEFAULT_INFERENCE_BACKEND,
-)
-from edge.modules.recognition.recognition_yolo_engine import (
-    DEFAULT_NMS_IOU_THRESHOLD,
-    YoloEngine,
-)
 from edge.modules.tcp.tcp_comm import TcpComm
 from edge.modules.tcp.tcp_control_layer import LINK_UP, TcpControlLayer
 from edge.modules.tcp.tcp_socket import TcpSocket
@@ -99,8 +68,6 @@ REPO_ROOT_DIR: Path = EDGE_MODULE_DIR.parent
 DEFAULT_CONFIG_PATH: str = str(EDGE_MODULE_DIR / "config" / "config.ini")
 ## @brief 配置文件所在的固定位置，报错信息里给用户指路用
 CONFIG_FILE_HINT: str = "edge/config/config.ini"
-## @brief 类别组合表文件名，与 ROI 对照表同目录
-CLASS_ITEM_MAP_FILE_NAME: str = "class_item_map.csv"
 ## @brief 链路启动器（注入，便于测试替换线程启动）
 LinkStarter = Callable[[TcpControlLayer], None]
 ## @brief 识别请求的信号键（协议原文）
@@ -110,7 +77,7 @@ PERIODIC_FRAME_TYPE: str = "periodic"
 ## @brief 软件版本号，写入周期帧
 SOFTWARE_VERSION: str = "edge-0.1.0"
 ## @brief 应答排空周期秒
-DEFAULT_DISPATCH_INTERVAL_SEC: float = 0.2
+DEFAULT_DISPATCH_INTERVAL_SEC: float = 0.01
 ## @brief 摄像头可达性探测的尝试次数
 CAMERA_PROBE_ATTEMPTS: int = 2
 ## @brief 摄像头可达性探测两次尝试之间的等待秒数
@@ -131,8 +98,6 @@ CAPTURE_MODES: tuple[str, ...] = (
 )
 ## @brief 采集落盘开关键名；关闭时采集帧只走内存回调、不写单图
 SAVE_FRAMES_KEY: str = "save_frames"
-## @brief 拼接全景落盘开关键名；开启时每组全景写入识别目录供调试标 ROI
-SAVE_PANORAMA_KEY: str = "save_panorama"
 ## @brief 逐路焦点配置键名；8 个值按 CAM1~CAM8 顺序
 FOCUS_POSITIONS_KEY: str = "focus_positions"
 ## @brief 逐路变焦配置键名；8 个值按 CAM1~CAM8 顺序
@@ -140,7 +105,7 @@ ZOOM_POSITIONS_KEY: str = "zoom_positions"
 ## @brief 定焦后镜头稳定等待毫秒数配置键名
 FOCUS_STABLE_MS_KEY: str = "focus_stable_ms"
 ## @brief 逐路光学配置的默认路数，与整柜相机数一致
-OPTICAL_VALUE_COUNT: int = 8
+OPTICAL_VALUE_COUNT: int = 10
 ## @brief 层模式配置项名称；单层=工装单抽屉 2 路相机，多层=常态 8 路相机
 LAYER_MODE_KEY: str = "layer_mode"
 ## @brief 多层（默认）：按 camera_indices 实际路数分组为多个 worker
@@ -152,39 +117,44 @@ LAYER_MODES: tuple[str, ...] = (LAYER_MODE_MULTI, LAYER_MODE_SINGLE)
 ## @brief 单摄模式的相机索引个数
 SINGLE_CAMERA_INDEX_COUNT: int = 1
 ## @brief camera_indices 允许的最小个数
+WORKER_ID_MIN: int = 1
 MIN_CAMERA_INDEX_COUNT: int = 1
 ## @brief camera_indices 允许的最大个数
-MAX_CAMERA_INDEX_COUNT: int = 8
+MAX_CAMERA_INDEX_COUNT: int = 10
 ## @brief 相机索引配置项名称
 CAMERA_INDICES_KEY: str = "camera_indices"
 ## @brief 对照表工作线程编号的下界，编号从 1 起
 MIN_WORKER_ID: int = 1
 ## @brief 双摄一组的相机台数
 DUAL_CAMERA_PAIR_SIZE: int = 2
-## @brief 识别模式配置项名称：stitch=拼接全景推理；crop=每路按比例裁剪独立识别
-RECOGNITION_MODE_KEY: str = "recognition_mode"
-## @brief 每路裁剪矩形配置键前缀；完整键名 crop_cam1~crop_cam8 对应 CAM1~CAM8
-CROP_RECT_KEY_PREFIX: str = "crop_cam"
 ## @brief 汇总去重策略配置项名称
 DEDUP_STRATEGY_KEY: str = "dedup_strategy"
-## @brief 调试存图叠加绘制 ROI 框的开关键；true=存图带矩形框与货位标识
-DRAW_ROI_OVERLAY_KEY: str = "draw_roi_overlay"
+## @brief 汇总去重策略合法值
+DEDUP_STRATEGIES: tuple[str, ...] = ("first", "best_confidence")
+## @brief 默认汇总去重策略
+DEFAULT_DEDUP_STRATEGY: str = "best_confidence"
 ## @brief 采集分辨率宽度配置键；0 或缺省 = 相机驱动默认档
 FRAME_WIDTH_KEY: str = "frame_width"
 ## @brief 采集分辨率高度配置键；0 或缺省 = 相机驱动默认档
 FRAME_HEIGHT_KEY: str = "frame_height"
 ## @brief 视频编码配置键：MJPG/YUY2；空串 = 相机驱动默认档
 FRAME_FOURCC_KEY: str = "frame_fourcc"
-## @brief 识别算法配置键：yolo=原 YOLO 链路；colorRing=色环识别
-ALGORITHM_KEY: str = "algorithm"
 ## @brief 色环三表配置目录配置键
 COLOR_RING_CONFIG_DIR_KEY: str = "color_ring_config_dir"
-## @brief 色环识别算法取值
-ALGORITHM_COLOR_RING: str = "colorRing"
-## @brief 原 YOLO 识别算法取值
-ALGORITHM_YOLO: str = "yolo"
+## @brief 色环一致率门限配置键：采样多数票一致率与判定位信度共用
+COLOR_RING_CONFIDENCE_KEY: str = "color_ring_confidence"
 ## @brief 色环三表配置目录缺省值
 DEFAULT_COLOR_RING_CONFIG_DIR: str = "./config"
+## @brief 色环一致率门限缺省值，与标定端 RING_VOTE_CONFIDENCE_MIN 一致
+DEFAULT_COLOR_RING_CONFIDENCE: float = 0.6
+## @brief 色环采样内圈比例配置键：避开色环边缘与底色交界
+COLOR_RING_CORE_RATIO_KEY: str = "color_ring_core_ratio"
+## @brief 色环采样内圈比例缺省值
+DEFAULT_COLOR_RING_CORE_RATIO: float = 0.6
+## @brief 色环区域清晰度下限配置键：拉普拉斯方差，0 表示不检查
+COLOR_RING_MIN_SHARPNESS_KEY: str = "color_ring_min_sharpness"
+## @brief 色环区域清晰度下限缺省值：0 表示关闭，须现场实测后填写
+DEFAULT_COLOR_RING_MIN_SHARPNESS: float = 0.0
 ## @brief 映射同步请求帧型（协议原文）
 MAPPING_SYNC_REQ_TYPE: str = "mapping_sync_req"
 ## @brief 映射同步回执帧型（协议原文）
@@ -199,8 +169,8 @@ MAPPING_POSITION_PATTERN: str = r"\d{2}-\d{2}"
 MAPPING_COLOR_CODE_COUNT: int = 5
 ## @brief 单个色码合法下界
 MAPPING_COLOR_CODE_MIN: int = 0
-## @brief 单个色码合法上界
-MAPPING_COLOR_CODE_MAX: int = 9
+## @brief 单个色码合法上界：只用0~5六色编码
+MAPPING_COLOR_CODE_MAX: int = 5
 ## @brief 映射同步回执成功结果码
 MAPPING_SYNC_RESULT_OK: int = 1
 ## @brief 映射同步回执失败结果码
@@ -210,12 +180,6 @@ MAPPING_SYNC_MESSAGE_OK: str = "ok"
 ## @brief 映射表原子写临时文件后缀
 MAPPING_TABLE_TMP_SUFFIX: str = ".tmp"
 
-## @brief 识别查表配置：识别改走 ROI 对照表文件，装配时固定传空字典
-EMPTY_ROI_CONFIG: RoiConfig = {}
-## @brief 类别到物品名映射：识别改走对照表文件，装配时固定传空字典
-EMPTY_CLASS_ITEM_MAP: ClassItemMap = {}
-## @brief ROI 到物品名绑定：识别改走对照表文件，装配时固定传空字典
-EMPTY_ROI_BIND_MAP: RoiBindMap = {}
 ## @brief 映射同步幂等缓存：request_id -> 已成功处理的回执帧，重复请求直接复用
 MAPPING_SYNC_ACK_CACHE: dict[str, dict[str, object]] = {}
 ## @brief 映射表版本号；仅成功写盘后递增，坏帧不推进
@@ -334,22 +298,8 @@ class AssemblyParts:
     captureDirs: list[str]
     ## @brief 识别目录
     recognitionDirs: list[str]
-    ## @brief 推理引擎
+    ## @brief 色环识别引擎
     engine: IRecognitionEngine
-    ## @brief 模型路径
-    modelPath: str
-    ## @brief 左右图读取器
-    frameLoader: FrameLoader
-    ## @brief 推理超时执行器
-    timeoutRunner: TimeoutRunner
-    ## @brief 推理超时秒数
-    inferTimeoutSec: float
-    ## @brief ROI 配置
-    roiConfig: RoiConfig
-    ## @brief 类别映射
-    classItemMap: ClassItemMap
-    ## @brief ROI 绑定表
-    roiBindMap: RoiBindMap
     ## @brief 滚动删旧阈值
     rollThreshold: float
     ## @brief 磁盘占用比例提供器
@@ -382,22 +332,12 @@ class AssemblyParts:
     cameraDevices: list[ICameraDevice] = field(default_factory=list)
     ## @brief 对焦模式：auto 或 fixed
     focusMode: str = "fixed"
-    ## @brief 焦点位置（旧单值字段，保留兼容；新装配用 focusPositions）
-    focusPosition: float = 0.0
     ## @brief 逐路焦点位置，下标 = 物理路号 - 1
     focusPositions: list[float] = field(default_factory=list)
     ## @brief 逐路变焦位置，下标 = 物理路号 - 1
     zoomPositions: list[float] = field(default_factory=list)
     ## @brief 定焦后镜头稳定等待毫秒数
     focusStableMs: int = 200
-    ## @brief ROI 对照表路径
-    roiBindingCsv: str = ""
-    ## @brief ROI 对照表行，装配期装载后注入识别门面
-    roiBindingRows: list[RoiBindingRow] | None = None
-    ## @brief 类别组合到物品名映射，装配期装载后注入识别门面
-    classItemComboMap: dict[frozenset[str], str] | None = None
-    ## @brief 拼接裁剪器，装配期构造后注入识别门面
-    stitcher: FrameStitcher | None = None
     ## @brief 采集触发句柄，装配期绑定真实采集门面
     captureTrigger: CaptureTrigger = field(default_factory=CaptureTrigger)
     ## @brief 摄像头状态句柄，装配期绑定真实采集门面
@@ -414,18 +354,8 @@ class AssemblyParts:
     captureMode: str = CAPTURE_MODE_AUTO
     ## @brief 装配期判定的最终采集模式：single 或 dual
     resolvedCaptureMode: str = CAPTURE_MODE_DUAL
-    ## @brief 置信度门槛单一来源值，装配期读配置后注入识别门面
-    confidenceThreshold: float = DEFAULT_CONFIDENCE
-    ## @brief 缺框检测项是否拒识；生产装配为真，测试构造默认假
-    requireBox: bool = False
-    ## @brief 识别模式：stitch=拼接全景推理；crop=每路裁剪独立识别
-    recognitionMode: str = DEFAULT_RECOGNITION_MODE
-    ## @brief 每路裁剪矩形，键=路号（1~8），值=归一化 (x1,y1,x2,y2)；缺路=全图不裁
-    cropRects: dict[int, tuple[float, float, float, float]] | None = None
     ## @brief 汇总去重策略：first=保留首条；best_confidence=同货位取高置信度
     dedupStrategy: str = DEFAULT_DEDUP_STRATEGY
-    ## @brief 调试存图叠加绘制 ROI 框与货位标识
-    drawRoiOverlay: bool = False
     ## @brief 出网单帧安全阈值字节数；为空时按单帧上限派生
     safeFrameLimitBytes: int | None = None
 
@@ -555,8 +485,9 @@ def readFloat(config: IConfig, section: str, key: str,
 #  @param usb 采集门面
 #  @param requestId 上位机请求标识
 #  @return 触发成功返回 True
-def invokeStartCapture(usb: UsbController, requestId: str) -> bool:
-    return usb.beginScan(requestId)
+def invokeStartCapture(usb: UsbController, requestId: str,
+                       workerIds: list[int] | None = None) -> bool:
+    return usb.beginScan(requestId, workerIds=workerIds)
 
 
 ## @brief 无参采集触发适配：供只关心开始采集的旧接线使用
@@ -595,77 +526,14 @@ def readCameraStatus(usb: UsbController) -> list[dict[str, object]]:
 ## @brief 构造降级条目提供器：某路采集线程失败时按对照表补齐未识别条目
 #  @param rows ROI 对照表行
 #  @return 降级条目提供器
-def buildDegradedItemsProvider(rows: list[RoiBindingRow]) -> DegradedItemsProvider:
-    ## @brief 按线程编号产出该线程归属的未识别条目
-    #  @param workerId 采集线程编号
-    #  @return 未识别条目列表
-    def provideDegradedItems(workerId: int) -> list[object]:
-        return [
-            buildAckItem(row.position, "", 0.0, ALERT_UNKNOWN)
-            for row in rows if row.workerId == workerId
-        ]
-
-    return provideDegradedItems
-
-
-## @brief 校验对照表的采集线程编号不超过实际采集线程数
-#  @param rows ROI 对照表行
-#  @param workerCount 实际采集线程数
-#  @return 无
-#  @raises EdgeError 线程编号超出实际采集线程数时抛出，code=CONFIG
-def validateRoiWorkerScope(rows: list[RoiBindingRow], workerCount: int) -> None:
-    for row in rows:
-        if row.workerId > workerCount:
-            raise EdgeError(
-                ErrorCode.CONFIG,
-                f"对照表 worker_id 超出实际采集线程数: {row.roiId} 归属 "
-                f"worker_id={row.workerId}, 实际采集线程数 {workerCount}",
-            )
-
-
-## @brief 采集分组没有登记货位时记一条说明；这些分组的相机会白开
-#  @param rows ROI 对照表行
-#  @param workerCount 实际采集线程数
-#  @param logger 日志器
-#  @return 无
-#  @note 没有货位的分组照样占用一路相机去采集与识别，却不会产出任何清单条目，
-#        现场只看周期帧会以为这几路在正常工作，所以启动时就说清楚哪几路是白开的。
-def reportUnassignedCameraGroups(rows: list[RoiBindingRow], workerCount: int,
-                                 logger: ILogger) -> None:
-    assigned = {row.workerId for row in rows}
-    emptyGroups = [
-        workerId for workerId in range(MIN_WORKER_ID, workerCount + 1)
-        if workerId not in assigned
-    ]
-    if not emptyGroups:
-        return
-    groupText = "、".join(f"第{workerId}组" for workerId in emptyGroups)
-    logger.error(
-        MODULE_NAME,
-        f"相机分组 {groupText} 在对照表里没有货位，这几路相机的采集与识别是白做的；"
-        "请在 ROI 对照表里补上这些分组的货位行，或从 camera_indices 里去掉对应相机",
-    )
-
-
-## @brief 装载 ROI 对照表；装载不到就启动即失败，不让识别链路带着空台账上线
-#  @param loader 对照表装载器（注入）
-#  @param csvPath 对照表文件路径
-#  @return 对照表行列表
-#  @raises EdgeError 对照表缺失、为空或装载失败时抛出，code=CONFIG
-def loadRoiBindingRows(loader: RoiBindingLoader, csvPath: str) -> list[RoiBindingRow]:
-    try:
-        rows = loader.load(csvPath)
-    except EdgeError as error:
-        raise EdgeError(
-            ErrorCode.CONFIG,
-            f"未装载 ROI 对照表，无法识别: {csvPath}；原因 {error}",
-        ) from error
-    if not rows:
-        raise EdgeError(
-            ErrorCode.CONFIG,
-            f"未装载 ROI 对照表，无法识别: {csvPath}",
-        )
-    return rows
+## @brief 构造降级条目提供器；色环引擎按 geometry/mapping 生成未识别条目
+#  @param engine 色环引擎；必须提供 degradedItemsForWorker
+#  @return 降级条目提供器
+def buildDegradedItemsProviderFromEngine(engine: IRecognitionEngine) -> DegradedItemsProvider:
+    provider = getattr(engine, "degradedItemsForWorker", None)
+    if not callable(provider):
+        raise EdgeError(ErrorCode.CONFIG, "色环引擎缺少降级条目提供能力")
+    return provider
 
 
 ## @brief 构造周期帧构造器；按协议输出 periodic 帧，并带上实时的摄像头状态列表
@@ -845,6 +713,49 @@ def buildAsyncHandlers(trigger: CaptureTrigger,
     }
 
 
+## @brief 请求开始时把已离线worker登记为失败，避免聚合等满兜底超时
+#  @param control 控制层门面
+#  @param parts 装配参数
+#  @return 无
+## @brief 计算当前在线worker编号；从未打开成功或明确通信失败都按离线处理
+#  @param parts 装配参数
+#  @return 在线worker编号列表
+def onlineWorkerIds(parts: AssemblyParts) -> list[int]:
+    result: list[int] = []
+    for workerId, cameras in enumerate(parts.cameraPairs, start=WORKER_ID_MIN):
+        statuses = [camera.getStatus() for camera in cameras]
+        knownOffline = any(
+            (
+                not bool(status.get("opened", False))
+                and not bool(status.get("everOpened", False))
+            )
+            or not bool(status.get("commOk", True))
+            for status in statuses
+        )
+        if not knownOffline:
+            result.append(workerId)
+    return result
+
+
+def bindFastOfflineFailure(control: EdgeControl, parts: AssemblyParts) -> None:
+    original = parts.asyncHandlers.get(RECOGNIZE_REQ_TYPE)
+    if original is None:
+        return
+
+    def handleWithOfflineFailure(signal: DecodedSignal) -> None:
+        requestId = str(signal.get(WIRE_REQUEST_ID_KEY, ""))
+        online = set(onlineWorkerIds(parts))
+        for workerId in range(
+            WORKER_ID_MIN, WORKER_ID_MIN + len(parts.cameraPairs)
+        ):
+            if workerId not in online:
+                control.markWorkerFailed(workerId, requestId)
+        if not control.isRequestAnswered(requestId):
+            original(signal)
+
+    parts.asyncHandlers[RECOGNIZE_REQ_TYPE] = handleWithOfflineFailure
+
+
 ## @brief 识别能力不可用时的空清单应答出口；只入队，发送由应答排空线程负责
 #  @param control 控制层门面
 #  @param requestId 上位机请求标识
@@ -862,34 +773,27 @@ def buildSystem(parts: AssemblyParts) -> EdgeControl:
         parts.logger, parts.asyncHandlers, wiring,
         parts.frameSender, parts.failureFrameBuilder,
         expectedWorkerCount=len(parts.cameraPairs),
-        degradedItemsProvider=buildDegradedItemsProvider(parts.roiBindingRows or []),
+        degradedItemsProvider=buildDegradedItemsProviderFromEngine(parts.engine),
         aggregationTimeoutSec=parts.aggregationTimeoutSec,
         dedupStrategy=parts.dedupStrategy,
     )
     usb = buildUsbController(parts, control, control)
     recognition = RecognitionController(
-        parts.engine, parts.modelPath, parts.recognitionDirs, control, parts.logger,
-        parts.roiConfig, parts.classItemMap, parts.roiBindMap,
-        parts.inferTimeoutSec, parts.timeoutRunner, parts.frameLoader,
-        roiBindingRows=parts.roiBindingRows,
-        stitcher=parts.stitcher if parts.stitcher is not None
-        else buildFrameStitcher(parts.logger),
-        classItemComboMap=parts.classItemComboMap,
+        parts.engine, parts.recognitionDirs, control, parts.logger,
         capabilityAvailable=parts.recognitionCapability.isAvailable(),
-        confidenceThreshold=parts.confidenceThreshold,
-        rollThreshold=parts.rollThreshold, usageRatio=parts.usageRatio,
-        requireBox=parts.requireBox,
-        recognitionMode=parts.recognitionMode, cropRects=parts.cropRects,
-        drawRoiOverlay=parts.drawRoiOverlay,
     )
     tcp = TcpControlLayer(
         parts.socket, parts.logger, parts.backoffSeq, parts.maxFrameSize,
         parts.heartIntervalSec, parts.buildHeartbeat,
         control, safeFrameLimitBytes=parts.safeFrameLimitBytes,
     )
-    parts.captureTrigger.bind(partial(invokeStartCapture, usb))
+    def startCaptureForOnlineWorkers(requestId: str) -> bool:
+        return invokeStartCapture(usb, requestId, workerIds=onlineWorkerIds(parts))
+
+    parts.captureTrigger.bind(startCaptureForOnlineWorkers)
     parts.cameraStatus.bindReader(partial(readCameraStatus, usb))
     parts.recognitionCapability.bindEmptyAckEmitter(partial(emitEmptyAck, control))
+    bindFastOfflineFailure(control, parts)
     wiring.initializeModules = partial(
         initializeModules, usb, recognition, parts.logStarter, parts.logger,
     )
@@ -910,78 +814,6 @@ def buildSystem(parts: AssemblyParts) -> EdgeControl:
     )
     control.attachDispatchThread(dispatchThread)
     return control
-
-
-## @brief 推理执行线程池最大并发数；与 8 路单摄 worker 对齐，避免慢推理无限堆积
-INFERENCE_POOL_MAX_WORKERS: int = 8
-## @brief 推理执行线程池；模块级复用，超时后后台推理继续跑完但不再占用调用方
-_INFERENCE_POOL: ThreadPoolExecutor | None = None
-## @brief 线程池访问锁，保证首次调用时只建一个池
-_INFERENCE_POOL_LOCK: Lock = Lock()
-## @brief 推理在途闸门；容量为池大小，防止高频超时下无界排队积压
-_INFERENCE_GATE: BoundedSemaphore | None = None
-
-
-## @brief 取推理执行线程池与在途闸门，首次调用时创建并登记进程退出清理
-#  @return 线程池与闸门的二元组
-def inferencePool() -> tuple[ThreadPoolExecutor, BoundedSemaphore]:
-    global _INFERENCE_POOL, _INFERENCE_GATE
-    pool = _INFERENCE_POOL
-    gate = _INFERENCE_GATE
-    if pool is None or gate is None:
-        with _INFERENCE_POOL_LOCK:
-            pool = _INFERENCE_POOL
-            gate = _INFERENCE_GATE
-            if pool is None or gate is None:
-                pool = ThreadPoolExecutor(
-                    max_workers=INFERENCE_POOL_MAX_WORKERS,
-                    thread_name_prefix="InferenceTimeout",
-                )
-                ## 闸门容量与池大小一致：在途推理达上限时排队等待，避免无界积压
-                gate = BoundedSemaphore(INFERENCE_POOL_MAX_WORKERS)
-                ## 进程退出时不等待在途推理，避免慢推理拖住停机
-                atexit.register(pool.shutdown, wait=False, cancel_futures=True)
-                _INFERENCE_POOL = pool
-                _INFERENCE_GATE = gate
-    return pool, gate
-
-
-## @brief 在超时上限内执行推理闭包；超时抛 TimeoutError 由识别层转业务异常
-#  @param task 推理闭包
-#  @param timeoutSec 超时秒数，不大于 0 时直接执行不做限时
-#  @return 检测结果列表
-#  @raises TimeoutError 推理超时
-def directInference(task: Callable[[], list[DetectionItem]],
-                    timeoutSec: float) -> list[DetectionItem]:
-    if timeoutSec <= 0:
-        return task()
-    pool, gate = inferencePool()
-    deadline = monotonic() + timeoutSec
-    ## 在途已满时排队等待，直到有名额或超时；不拒绝新请求
-    if not gate.acquire(timeout=timeoutSec):
-        raise TimeoutError(f"推理超过 {timeoutSec}s")
-    future: Future[list[DetectionItem]] | None = None
-
-    ## @brief 任务结束（完成/异常/取消）时归还闸门名额
-    #  @param finished 已结束的任务
-    #  @return 无
-    def releaseGate(finished: Future[list[DetectionItem]]) -> None:
-        gate.release()
-
-    try:
-        future = pool.submit(task)
-        future.add_done_callback(releaseGate)
-        return future.result(timeout=max(0.0, deadline - monotonic()))
-    except FutureTimeoutError as error:
-        ## 超时后取消尚未开始排队的任务；已在执行的推理无法强停，交由线程池收尾
-        if future is not None:
-            future.cancel()
-        raise TimeoutError(f"推理超过 {timeoutSec}s") from error
-    except BaseException:
-        ## 提交或执行期间的非超时异常也要归还名额，避免闸门泄漏
-        if future is None:
-            gate.release()
-        raise
 
 
 ## @brief 磁盘占用比例占位提供器；返回 0.0 表示不做滚动删旧，供测试用
@@ -1011,6 +843,8 @@ def diskUsageRatio(dirs: Sequence[str],
             return cachedRatio
         ratios: list[float] = []
         for directory in dirs:
+            if not str(directory).strip():
+                continue
             path = Path(directory)
             root = path if path.is_dir() else path.parent
             try:
@@ -1055,17 +889,27 @@ def buildCameraDevices(cameraIndices: list[int],
                        logger: ILogger | None = None,
                        frameWidth: int = 0,
                        frameHeight: int = 0,
-                       frameFourcc: str = "") -> list[ICameraDevice]:
-    return [
-        CameraFactory.createDevice(
+                       frameFourcc: str = "",
+                       frameProfiles: Sequence[tuple[int, int, str]]
+                       | None = None) -> list[ICameraDevice]:
+    profiles: Sequence[tuple[int, int, str]] = (
+        frameProfiles
+        if frameProfiles is not None
+        else [(frameWidth, frameHeight, frameFourcc) for _ in cameraIndices]
+    )
+    devices: list[ICameraDevice] = []
+    for index, (profileWidth, profileHeight, profileFourcc) in zip(
+        cameraIndices, profiles
+    ):
+        devices.append(CameraFactory.createDevice(
             str(index), None,
             logger=logger,
             frameSource=FRAME_SOURCE_CAMERA,
-            frameWidth=frameWidth,
-            frameHeight=frameHeight,
-        )
-        for index in cameraIndices
-    ]
+            frameWidth=profileWidth,
+            frameHeight=profileHeight,
+            frameFourcc=profileFourcc,
+        ))
+    return devices
 
 
 ## @brief 构造摄像头可达性探测；探测真的打开一次设备并发图，确认这路相机在位
@@ -1086,20 +930,26 @@ def buildCameraReachabilityProbe(deviceAddr: str) -> Callable[[], bool]:
 #  @raises EdgeError 图像处理库缺失时抛出，code=CAPTURE
 def probeCameraReachability(deviceAddr: str) -> bool:
     imageLibrary = loadImageLibrary()
-    try:
-        index = int(deviceAddr)
-    except ValueError:
-        ## 非数字地址是 Linux 固定路径，Windows 图像处理库按索引寻址，探测不到
-        return False
-    ## 打开相机这一小段压掉图像处理库的原生日志，现场没接相机时不再刷误导性的警告
-    with quietImageLibraryLog():
-        ## Windows 用 DirectShow 后端按索引寻址；麒麟等平台没有该常量时用默认后端
-        dshowBackend = getattr(imageLibrary, "CAP_DSHOW", None)
-        capture = (
-            imageLibrary.VideoCapture(index, dshowBackend)
-            if dshowBackend is not None
-            else imageLibrary.VideoCapture(index)
+    isLinux = sys.platform.startswith("linux")
+    if isLinux:
+        probeAddr = (
+            deviceAddr if deviceAddr.startswith("/dev/")
+            else f"/dev/video{deviceAddr}"
         )
+        v4l2Backend = getattr(imageLibrary, "CAP_V4L2", None)
+        with quietImageLibraryLog():
+            capture = (
+                imageLibrary.VideoCapture(probeAddr, v4l2Backend)
+                if v4l2Backend is not None
+                else imageLibrary.VideoCapture(probeAddr)
+            )
+    else:
+        try:
+            index = int(deviceAddr)
+        except ValueError:
+            return False
+        with quietImageLibraryLog():
+            capture = imageLibrary.VideoCapture(index, imageLibrary.CAP_DSHOW)
         try:
             if not capture.isOpened():
                 return False
@@ -1290,35 +1140,6 @@ def normalizeBackoffSeq(raw: object) -> list[float]:
     return seconds
 
 
-## @brief 把 ROI 对照表行的 workerId 归一到实际采集线程数内
-#  @param rows 装配前装载的对照表行
-#  @param groupCount 实际采集线程数（相机组数）
-#  @param logger 日志器，归并发生时记一条 info
-#  @return 归一后的新行列表，行数与货位覆盖不变
-#  @note 装配时归并，现场换摄像头不必改对照表；单摄时所有行归到 1 号线程，
-#        应答清单仍覆盖对照表全部货位。双摄 4 组时原编号 1~4 不变，不产生日志。
-def normalizeRoiWorkerIds(rows: list[RoiBindingRow], groupCount: int,
-                          logger: ILogger) -> list[RoiBindingRow]:
-    if groupCount < 1:
-        raise EdgeError(ErrorCode.CONFIG, f"实际采集线程数非法: {groupCount}")
-    normalized: list[RoiBindingRow] = []
-    changed = 0
-    for row in rows:
-        workerId = min(max(row.workerId, MIN_WORKER_ID), groupCount)
-        if workerId != row.workerId:
-            changed += 1
-            normalized.append(replace(row, workerId=workerId))
-        else:
-            normalized.append(row)
-    if changed:
-        logger.info(
-            MODULE_NAME,
-            f"已按实际采集线程数归并 ROI 归属: 归并 {changed} 行, "
-            f"实际采集线程数 {groupCount}, 货位总数 {len(normalized)} 保持不变",
-        )
-    return normalized
-
-
 ## @brief 让采集/识别目录数量与采集线程数一致，不足时按同类目录补齐
 #  @param dirs 配置里解析好的目录列表
 #  @param groupCount 实际采集线程数
@@ -1428,24 +1249,6 @@ def ensureRuntimeDirs(logDir: str, captureDirs: list[str],
             ) from error
 
 
-## @brief 装载 ROI 对照表并允许降级；装载不到只记错误日志，进程照常启动
-#  @param loader 对照表装载器（注入）
-#  @param csvPath 对照表文件路径
-#  @param logger 日志器（注入）
-#  @return 对照表行列表；装载不到时为空列表
-def loadRoiBindingRowsLenient(loader: RoiBindingLoader, csvPath: str,
-                              logger: ILogger) -> list[RoiBindingRow]:
-    try:
-        return loadRoiBindingRows(loader, csvPath)
-    except EdgeError as error:
-        ## 现场识别清单给不出时按降级处理：进程照常起来，周期帧照发
-        logger.error(
-            MODULE_NAME,
-            f"识别能力不可用：未装载 ROI 对照表: {csvPath}；原因 {error}",
-        )
-        return []
-
-
 ## @brief 采集布局：配置解析出的目录、相机索引与最终采集模式；只读不改运行期状态
 @dataclass
 class CaptureLayout:
@@ -1476,7 +1279,7 @@ class Infrastructure:
     safeFrameLimitBytes: int | None = None
 
 
-## @brief 识别装配输入：相机设备与分组、三个句柄、对照表行与推理参数
+## @brief 识别装配输入：相机设备与分组、三个句柄与汇总策略
 @dataclass
 class RecognitionInputs:
     ## @brief 按相机索引排序的设备列表
@@ -1491,26 +1294,8 @@ class RecognitionInputs:
     recognitionCapability: RecognitionCapability
     ## @brief 进程启动时刻（单调时钟秒）
     startedAt: float
-    ## @brief ROI 对照表路径（配置原值）
-    roiBindingCsv: str
-    ## @brief 装配期装载并归并后的对照表行
-    roiBindingRows: list[RoiBindingRow]
-    ## @brief 类别组合到物品名映射
-    classItemComboMap: dict[frozenset[str], str]
-    ## @brief 推理后端名称
-    inferenceBackend: str
-    ## @brief 同类别非极大值抑制的 IoU 阈值
-    nmsIouThreshold: float
-    ## @brief 置信度门槛单一来源值，装配期读配置
-    confidenceThreshold: float = DEFAULT_CONFIDENCE
-    ## @brief 识别模式：stitch=拼接全景推理；crop=每路裁剪独立识别
-    recognitionMode: str = DEFAULT_RECOGNITION_MODE
-    ## @brief 每路裁剪矩形，键=路号（1~8），值=归一化 (x1,y1,x2,y2)；缺路=全图不裁
-    cropRects: dict[int, tuple[float, float, float, float]] | None = None
     ## @brief 汇总去重策略：first=保留首条；best_confidence=同货位取高置信度
     dedupStrategy: str = DEFAULT_DEDUP_STRATEGY
-    ## @brief 调试存图叠加绘制 ROI 框与货位标识
-    drawRoiOverlay: bool = False
 
 
 ## @brief 读采集布局：目录、相机索引、采集模式与帧来源，判定最终模式并把目录补足到线程数
@@ -1547,8 +1332,7 @@ def readCaptureLayout(config: IConfig) -> CaptureLayout:
     ## 缺键时按生产口径关闭；显式 true 才开启落盘。
     if not flagEnabled(config.get("usb", SAVE_FRAMES_KEY, default=False)):
         captureDirs = [""] * len(captureDirs)
-    if not flagEnabled(config.get("recognition", SAVE_PANORAMA_KEY, default=False)):
-        recognitionDirs = [""] * len(recognitionDirs)
+    ## 色环主链不落盘拼接全景；识别目录作为worker目录保留，供controller按路登记结果
     return CaptureLayout(
         logDir=logDir,
         captureDirs=captureDirs,
@@ -1588,105 +1372,60 @@ def buildInfrastructure(config: IConfig, layout: CaptureLayout) -> Infrastructur
     )
 
 
-## @brief 备识别装配输入：建相机设备与三个句柄，装载对照表、切分设备组并读出推理参数
+## @brief 备识别装配输入：建相机设备与三个句柄，切分设备组并读取识别配置
 #  @param config 配置读取门面（注入）
 #  @param layout 已解析的采集布局
 #  @param infra 运行基础设施
 #  @return 识别侧装配输入
-#  @raises EdgeError 对照表按生产要求装载失败或编号超限时抛出，code=CONFIG
-## @brief 解析每路裁剪矩形配置：键 crop_cam1~crop_cam8，值 x1,y1,x2,y2 归一化 0~1
-#  @param config 配置读取门面（注入）
-#  @return 路号到归一化矩形的映射；未配置的路不在返回值内，等价全图不裁
-#  @raises EdgeError 取值非数值、越界或矩形畸形时抛出，code=CONFIG
-#  @note 配置管理器把逗号值推断成 list，这里同时兼容 list 与纯文本两种形态
-def parseCropRects(config: IConfig) -> dict[int, tuple[float, float, float, float]]:
-    rects: dict[int, tuple[float, float, float, float]] = {}
-    for cameraId in range(1, MAX_CAMERA_INDEX_COUNT + 1):
-        raw = config.get("recognition", f"{CROP_RECT_KEY_PREFIX}{cameraId}", default="")
-        parts = raw if isinstance(raw, list) else str(raw).split(",")
-        parts = [str(item).strip() for item in parts]
-        if not any(parts):
-            continue
-        if len(parts) != 4:
-            raise EdgeError(
-                ErrorCode.CONFIG,
-                f"裁剪矩形需要 4 个归一化值: {CROP_RECT_KEY_PREFIX}{cameraId}={parts}",
-            )
-        try:
-            values = [float(item) for item in parts]
-        except ValueError as error:
-            raise EdgeError(
-                ErrorCode.CONFIG,
-                f"裁剪矩形含非数值: {CROP_RECT_KEY_PREFIX}{cameraId}={parts}",
-            ) from error
-        x1, y1, x2, y2 = values
-        if not all(0.0 <= value <= 1.0 for value in values) or x1 >= x2 or y1 >= y2:
-            raise EdgeError(
-                ErrorCode.CONFIG,
-                f"裁剪矩形越界或畸形: {CROP_RECT_KEY_PREFIX}{cameraId}={parts}",
-            )
-        rects[cameraId] = (x1, y1, x2, y2)
-    return rects
+def readCameraFrameProfile(config: IConfig, cameraIndex: int,
+                           defaultWidth: int, defaultHeight: int) -> tuple[int, int, str]:
+    width = int(config.get(
+        "usb", f"{FRAME_WIDTH_KEY}_{cameraIndex}", default=defaultWidth,
+    ))
+    height = int(config.get(
+        "usb", f"{FRAME_HEIGHT_KEY}_{cameraIndex}", default=defaultHeight,
+    ))
+    fourcc = str(config.get(
+        "usb", f"{FRAME_FOURCC_KEY}_{cameraIndex}", default="",
+    )).strip()
+    return (max(0, width), max(0, height), fourcc)
 
 
 def buildRecognitionInputs(config: IConfig, layout: CaptureLayout,
                            infra: Infrastructure) -> RecognitionInputs:
-    ## 采集分辨率：0 或缺省用相机驱动默认档；改值后必须整表重标 ROI 对照表
+    ## 采集分辨率：逐路键优先，缺失时回退全局 0（相机驱动默认档）
     frameWidth = int(config.get("usb", FRAME_WIDTH_KEY, default=0))
     frameHeight = int(config.get("usb", FRAME_HEIGHT_KEY, default=0))
+    frameProfiles = [
+        readCameraFrameProfile(config, index, frameWidth, frameHeight)
+        for index in layout.cameraIndices
+    ]
+    infra.logManager.info(
+        MODULE_NAME,
+        "采集分辨率请求: " + ", ".join(
+            f"CAM{index}={width}x{height}/{fourcc or '默认'}"
+            for index, (width, height, fourcc) in zip(
+                layout.cameraIndices, frameProfiles,
+            )
+        ),
+    )
     cameraDevices = buildCameraDevices(
         layout.cameraIndices, infra.logManager,
         frameWidth=frameWidth, frameHeight=frameHeight,
+        frameProfiles=frameProfiles,
     )
     cameraStatus = CameraStatusHandle()
     captureTrigger = CaptureTrigger()
     recognitionCapability = RecognitionCapability()
     startedAt = monotonic()
-    roiBindingCsv = str(config.get("recognition", "roi_binding_csv"))
-    roiBindingPath = resolveConfigPath(roiBindingCsv)
-    confidenceThreshold = readFloat(
-        config, "recognition", "min_confidence", default=DEFAULT_CONFIDENCE,
-    )
-    loader = RoiBindingLoader(
-        infra.logManager, confidenceThreshold=confidenceThreshold,
-    )
-    requireRoiBinding = flagEnabled(config.get(
-        "recognition", "require_roi_binding", default=True,
-    ))
-    if requireRoiBinding:
-        ## 生产环境要求：装载不到对照表就启动即失败
-        roiBindingRows = loadRoiBindingRows(loader, roiBindingPath)
-    else:
-        ## 现场与联调时：装载不到就降级，进程照常启动，周期帧照发
-        roiBindingRows = loadRoiBindingRowsLenient(loader, roiBindingPath, infra.logManager)
-    if not roiBindingRows:
-        recognitionCapability.markUnavailable()
-    classItemComboMap = loadClassItemComboMap(loader, roiBindingPath)
     cameraPairs = buildCameraGroups(cameraDevices, layout.resolvedMode)
-    ## 装配时把对照表每行的线程编号归并到实际采集线程数内，现场换摄像头无需改对照表
-    roiBindingRows = normalizeRoiWorkerIds(roiBindingRows, len(cameraPairs), infra.logManager)
-    validateRoiWorkerScope(roiBindingRows, len(cameraPairs))
-    reportUnassignedCameraGroups(roiBindingRows, len(cameraPairs), infra.logManager)
-    inferenceBackend = str(config.get(
-        "recognition", "inference_backend", default=DEFAULT_INFERENCE_BACKEND,
-    ))
-    nmsIouThreshold = readFloat(
-        config, "recognition", "nms_iou_threshold", default=DEFAULT_NMS_IOU_THRESHOLD,
-    )
-    recognitionMode = str(config.get(
-        "recognition", RECOGNITION_MODE_KEY, default=DEFAULT_RECOGNITION_MODE,
-    ))
-    if recognitionMode not in RECOGNITION_MODES:
-        raise EdgeError(ErrorCode.CONFIG, f"识别模式非法: {recognitionMode}")
-    cropRects = parseCropRects(config)
+    if not cameraPairs:
+        recognitionCapability.markUnavailable()
     dedupStrategy = str(config.get(
         "recognition", DEDUP_STRATEGY_KEY, default=DEFAULT_DEDUP_STRATEGY,
     ))
     if dedupStrategy not in DEDUP_STRATEGIES:
         raise EdgeError(ErrorCode.CONFIG, f"去重策略非法: {dedupStrategy}")
-    drawRoiOverlay = flagEnabled(
-        config.get("recognition", DRAW_ROI_OVERLAY_KEY, default=False),
-    )
     return RecognitionInputs(
         cameraDevices=cameraDevices,
         cameraPairs=cameraPairs,
@@ -1694,36 +1433,27 @@ def buildRecognitionInputs(config: IConfig, layout: CaptureLayout,
         captureTrigger=captureTrigger,
         recognitionCapability=recognitionCapability,
         startedAt=startedAt,
-        roiBindingCsv=roiBindingCsv,
-        roiBindingRows=roiBindingRows,
-        classItemComboMap=classItemComboMap,
-        inferenceBackend=inferenceBackend,
-        nmsIouThreshold=nmsIouThreshold,
-        confidenceThreshold=confidenceThreshold,
-        recognitionMode=recognitionMode,
-        cropRects=cropRects,
         dedupStrategy=dedupStrategy,
-        drawRoiOverlay=drawRoiOverlay,
     )
 
 
-## @brief 按 recognition.algorithm 分派识别引擎；colorRing 走色环引擎，其余保持原 YoloEngine
+## @brief 强制装配色环识别引擎；生产代码只允许 colorRing 一种算法
 #  @param config 配置读取门面（注入）
 #  @param infra 运行基础设施
-#  @param inputs 识别侧装配输入
+#  @param inputs 识别侧装配输入（保留签名兼容，当前不参与色环引擎构造）
 #  @return 识别引擎实例
 def buildRecognitionEngine(config: IConfig, infra: Infrastructure,
                            inputs: RecognitionInputs) -> IRecognitionEngine:
-    algorithm = str(config.get("recognition", ALGORITHM_KEY, default=ALGORITHM_YOLO))
-    if algorithm == ALGORITHM_COLOR_RING:
-        configDir = resolveConfigPath(str(config.get(
-            "recognition", COLOR_RING_CONFIG_DIR_KEY,
-            default=DEFAULT_COLOR_RING_CONFIG_DIR,
-        )))
-        return ColorRingEngine(configDir=configDir, logger=infra.logManager)
-    return YoloEngine.instance(
-        infra.logManager, inputs.inferenceBackend, inputs.nmsIouThreshold,
-        confThreshold=inputs.confidenceThreshold,
+    runtime = loadColorRingRuntimeConfig(config)
+    return ColorRingEngine(
+        configDir=resolveConfigPath(runtime.configDir), logger=infra.logManager,
+        confidenceMin=runtime.confidenceMin,
+        ringCoreRatio=runtime.coreRatio,
+        minSharpness=runtime.minSharpness,
+        validRatioMin=runtime.validRatioMin,
+        sampleRadius=runtime.sampleRadius,
+        fallbackRadius=runtime.fallbackRadius,
+        matchPolicy=runtime.matchPolicy,
     )
 
 
@@ -1745,23 +1475,10 @@ def assembleParts(config: IConfig, layout: CaptureLayout,
         captureDirs=layout.captureDirs,
         recognitionDirs=layout.recognitionDirs,
         engine=buildRecognitionEngine(config, infra, inputs),
-        modelPath=resolveConfigPath(str(config.get("recognition", "model_path"))),
-        frameLoader=lambda _saveDir, _workerId: (b"", b""),
-        timeoutRunner=directInference,
-        inferTimeoutSec=readFloat(config, "recognition", "infer_timeout_sec"),
-        roiConfig=EMPTY_ROI_CONFIG,
-        classItemMap=EMPTY_CLASS_ITEM_MAP,
-        roiBindMap=EMPTY_ROI_BIND_MAP,
         rollThreshold=readFloat(config, "usb", "roll_threshold"),
         usageRatio=diskUsageRatio(layout.captureDirs + layout.recognitionDirs),
         clock=defaultStamp,
-        confidenceThreshold=inputs.confidenceThreshold,
-        recognitionMode=inputs.recognitionMode,
-        cropRects=inputs.cropRects,
         dedupStrategy=inputs.dedupStrategy,
-        drawRoiOverlay=inputs.drawRoiOverlay,
-        ## 生产口径：检测结果须带位置框，缺框按未识别
-        requireBox=True,
         backoffSeq=normalizeBackoffSeq(config.get("tcp", "backoff_seq")),
         maxFrameSize=infra.maxFrameSize,
         safeFrameLimitBytes=infra.safeFrameLimitBytes,
@@ -1789,10 +1506,6 @@ def assembleParts(config: IConfig, layout: CaptureLayout,
             config.get("usb", ZOOM_POSITIONS_KEY, default=0.0), ZOOM_POSITIONS_KEY,
         ),
         focusStableMs=readInt(config, "usb", FOCUS_STABLE_MS_KEY, default=200),
-        roiBindingCsv=inputs.roiBindingCsv,
-        roiBindingRows=inputs.roiBindingRows,
-        classItemComboMap=inputs.classItemComboMap,
-        stitcher=buildFrameStitcher(infra.logManager),
         captureTrigger=inputs.captureTrigger,
         cameraStatus=inputs.cameraStatus,
         recognitionCapability=inputs.recognitionCapability,
@@ -1821,15 +1534,3 @@ def defaultParts(configPath: str = DEFAULT_CONFIG_PATH) -> AssemblyParts:
         config.setLogger(infra.logManager)
     inputs = buildRecognitionInputs(config, layout, infra)
     return assembleParts(config, layout, infra, inputs)
-
-
-## @brief 装载可选的类别组合表；文件不存在时不装，也不报错
-#  @param loader 对照表装载器（注入）
-#  @param roiBindingPath ROI 对照表路径
-#  @return 类别组合到物品名映射，文件不存在时为空字典
-def loadClassItemComboMap(loader: RoiBindingLoader,
-                           roiBindingPath: str) -> dict[frozenset[str], str]:
-    comboPath = Path(roiBindingPath).parent / CLASS_ITEM_MAP_FILE_NAME
-    if not comboPath.is_file():
-        return {}
-    return loader.loadClassItemMap(str(comboPath))

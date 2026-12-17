@@ -140,6 +140,8 @@ class UsbController(BaseService):
         ## @brief 逐路定焦完成事件，下标 = 物理路号 - 1；worker 取首帧前等本组两路都置位。
         #        定焦成功或失败都会置位（失败不阻塞采集），避免屏障永久等待
         self._focusDoneEvents: list[Event] = [Event() for _ in self._cameraDevices]
+        ## @brief 本轮实际拉起的worker编号；只等在线worker就绪与定焦
+        self._activeWorkerIds: set[int] = set()
         ## @brief 两轮巡检之间的等待秒数
         self._probeIntervalSec: float = probeIntervalSec
         ## @brief 巡检下一路的下标，逐路错峰
@@ -282,6 +284,7 @@ class UsbController(BaseService):
             ## 每次拉起新建实例，绕开 BaseThread.start 同一实例只启动一次的限制
             workers = self._buildWorkers(requestId)
             self._workers = workers
+            self._activeWorkerIds = set(range(1, len(workers) + 1))
             self._capturing = True
             self.resetFocusDispatch()
             self._ensureProbeRunning()
@@ -311,15 +314,27 @@ class UsbController(BaseService):
     #  @param requestId 上位机请求标识
     #  @return 触发成功返回 True
     #  @raises EdgeError 未初始化时抛出，code=CONFIG
-    def beginScan(self, requestId: str) -> bool:
+    def beginScan(self, requestId: str,
+                  workerIds: list[int] | None = None) -> bool:
+        if workerIds is not None and not workerIds:
+            if self._logger is not None:
+                self._logger.info(
+                    MODULE_NAME, f"本轮无在线worker，跳过采集 req={requestId}",
+                )
+            return False
         switched: bool = False
         workers: list[CaptureWorker] = []
         with self._captureLock:
             if not self._inited:
                 raise EdgeError(ErrorCode.CONFIG, "USB 未初始化")
             if not self._capturing:
-                workers = self._buildWorkers(requestId)
+                workers = self._buildWorkers(requestId, workerIds)
                 self._workers = workers
+                self._activeWorkerIds = (
+                    set(workerIds)
+                    if workerIds is not None
+                    else set(range(1, len(workers) + 1))
+                )
                 self._capturing = True
                 self.resetFocusDispatch()
                 self._ensureProbeRunning()
@@ -356,6 +371,8 @@ class UsbController(BaseService):
         failures: list[str] = []
         try:
             for position, device in enumerate(self._cameraDevices):
+                if position + 1 not in self._activeWorkerIds:
+                    continue
                 try:
                     address = self._deviceAddress(position, device)
                     if not bool(device.getStatus().get("opened", False)):
@@ -385,7 +402,12 @@ class UsbController(BaseService):
     def onWorkerDevicesReady(self, workerId: int) -> None:
         with self._focusLock:
             self._readyWorkerIds.add(workerId)
-            if len(self._readyWorkerIds) < len(self._cameraPairs):
+            expectedReady = (
+                len(self._activeWorkerIds)
+                if self._activeWorkerIds
+                else len(self._cameraPairs)
+            )
+            if len(self._readyWorkerIds) < expectedReady:
                 return
             if self._focusDispatched:
                 return
@@ -450,10 +472,14 @@ class UsbController(BaseService):
     ## @brief 新建本轮全部采集线程实例
     #  @param requestId 上位机请求标识，透传给采集线程
     #  @return 采集线程列表
-    def _buildWorkers(self, requestId: str) -> list[CaptureWorker]:
+    def _buildWorkers(self, requestId: str,
+                      workerIds: list[int] | None = None) -> list[CaptureWorker]:
         workers: list[CaptureWorker] = []
+        selected = set(workerIds) if workerIds is not None else None
         for index, cameras in enumerate(self._cameraPairs):
             workerId = index + 1
+            if selected is not None and workerId not in selected:
+                continue
             workers.append(CaptureWorker(
                 workerId, tuple(cameras), self._saveDirs[index], self._logger,
                 self.onWorkerSuccess, self.onWorkerError,

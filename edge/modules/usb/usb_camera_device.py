@@ -1,9 +1,11 @@
 """USB 摄像头设备与工厂：按地址形态选后端，对焦与变焦指令收敛在设备层。"""
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from threading import Event, Lock
+from time import monotonic
 from typing import Any
 
 from edge.exceptions import EdgeError, ErrorCode
@@ -31,6 +33,8 @@ ZOOM_POSITION_MIN: float = 0.0
 ZOOM_POSITION_MAX: float = 1020.0
 ## @brief 日志模块名
 MODULE_NAME: str = "UsbCameraDevice"
+## @brief 秒转毫秒系数
+MILLISECONDS_PER_SECOND: int = 1000
 ## @brief 图像处理库静默日志级别：0 表示不输出原生日志
 IMAGE_LIBRARY_LOG_LEVEL_SILENT: int = 0
 ## @brief 打开相机动作的串行锁：保证临时压日志期间不被并发打开穿插
@@ -58,6 +62,20 @@ ReachabilityProbe = Callable[[], bool]
 
 ## @brief 载入图像处理库的日志级别接口；缺库或缺接口时返回 None
 #  @return 日志接口模块；不可用时返回 None
+## @brief 把 OpenCV FOURCC 整数还原成四个字符
+#  @param fourccValue OpenCV CAP_PROP_FOURCC 回值
+#  @return 可读四字符；无法还原返回十六进制
+def fourccText(fourccValue: object) -> str:
+    try:
+        value = int(fourccValue)
+    except (TypeError, ValueError):
+        return str(fourccValue)
+    chars = tuple((value >> shift) & 0xFF for shift in (0, 8, 16, 24))
+    if all(32 <= char <= 126 for char in chars):
+        return "".join(chr(char) for char in chars)
+    return f"0x{value:08X}"
+
+
 def _loadImageLibraryLogging() -> Any | None:
     try:
         ## 图像处理库是可选依赖，只能在函数体内导入
@@ -109,7 +127,8 @@ class CameraDevice(ICameraDevice, ICameraFocus):
                  reachabilityProbe: ReachabilityProbe | None = None,
                  frameSource: str = FRAME_SOURCE_CAMERA,
                  frameWidth: int = 0,
-                 frameHeight: int = 0) -> None:
+                 frameHeight: int = 0,
+                 frameFourcc: str = "") -> None:
         ## @brief 设备地址
         self._deviceAddr: str = deviceAddr
         ## @brief 后端标识
@@ -128,6 +147,8 @@ class CameraDevice(ICameraDevice, ICameraFocus):
         self._frameWidth: int = frameWidth
         ## @brief 请求的采集高度；0 表示不设置、用相机驱动默认档
         self._frameHeight: int = frameHeight
+        ## @brief 请求的视频编码四字符（MJPG/YUY2）；空串表示不设置、用驱动默认档
+        self._frameFourcc: str = frameFourcc
         ## @brief 真实采集句柄
         self._capture: Any | None = None
         ## @brief 是否已打开
@@ -151,12 +172,19 @@ class CameraDevice(ICameraDevice, ICameraFocus):
     #  @return 无
     #  @raises EdgeError 设备不可达或未装图像处理库时抛出，code=CAPTURE
     def open(self) -> None:
+        startedAt = monotonic()
         self.confirmReachable()
         ## 注入帧读取器（测试桩）时不碰真实采集句柄；生产 frameReader 为 None 才真开
         if self._frameReader is None:
             self.openDeviceCapture()
         self._opened = True
         self._everOpened = True
+        if self._logger is not None:
+            elapsedMs = (monotonic() - startedAt) * MILLISECONDS_PER_SECOND
+            self._logger.info(
+                MODULE_NAME,
+                f"摄像头 {self._deviceAddr} 打开耗时={elapsedMs:.2f}ms",
+            )
 
     ## @brief 探测设备是否真的可达；探测不到就按不可达处理
     #  @return 无
@@ -203,17 +231,35 @@ class CameraDevice(ICameraDevice, ICameraFocus):
         self.releaseDeviceCapture()
         self._capture = capture
 
-    ## @brief 按构造注入的分辨率设置采集档位；0 表示不设置、保持相机驱动默认档
+    ## @brief 按构造注入的分辨率与编码设置采集档位；0/空串表示不设置、保持驱动默认档
     #  @param capture 已打开的真实采集句柄
     #  @param imageLibrary 图像处理库模块（提供 CAP_PROP 常量）
     #  @return 无
-    #  @note 设置值只是"请求"，驱动会取最接近的原生档位（如请求 2560x1440 实得 2592x1944）；
+    #  @note 顺序铁律：先设分辨率再设 FOURCC——实测反过来设 FOURCC 会被分辨率重置，
+    #        导致请求 MJPG 仍是 YUY2（720p 8fps vs MJPG 23fps）。
+    #        设置值只是"请求"，驱动会取最接近的原生档位（如请求 2560x1440 实得 2592x1944）；
     #        改分辨率后拼接全景与 ROI 坐标基准随之变化，必须整表重标 ROI 对照表
     def _applyFrameSize(self, capture: Any, imageLibrary: Any) -> None:
         if self._frameWidth > 0:
             capture.set(imageLibrary.CAP_PROP_FRAME_WIDTH, self._frameWidth)
         if self._frameHeight > 0:
             capture.set(imageLibrary.CAP_PROP_FRAME_HEIGHT, self._frameHeight)
+        if self._frameFourcc:
+            capture.set(
+                imageLibrary.CAP_PROP_FOURCC,
+                imageLibrary.VideoWriter_fourcc(*self._frameFourcc),
+            )
+        if self._logger is None:
+            return
+        actualWidth = int(capture.get(imageLibrary.CAP_PROP_FRAME_WIDTH))
+        actualHeight = int(capture.get(imageLibrary.CAP_PROP_FRAME_HEIGHT))
+        actualFourcc = fourccText(capture.get(imageLibrary.CAP_PROP_FOURCC))
+        self._logger.info(
+            MODULE_NAME,
+            f"摄像头 {self._deviceAddr} 采集档位: "
+            f"请求={self._frameWidth}x{self._frameHeight}/{self._frameFourcc or '默认'} "
+            f"实际={actualWidth}x{actualHeight}/{actualFourcc}",
+        )
 
     ## @brief 读取一帧；固定抓真实相机帧并编码为 JPEG
     #  @return JPEG 图像字节
@@ -412,15 +458,22 @@ class CameraDevice(ICameraDevice, ICameraFocus):
                 raise EdgeError(ErrorCode.CAPTURE, f"{controlName}指令下发失败: {self._deviceAddr}")
             return
         imageLibrary = self._loadImageLibrary()
-        try:
-            index = int(self._deviceAddr)
-        except ValueError as error:
-            raise EdgeError(ErrorCode.CONFIG, f"摄像头索引非法: {self._deviceAddr}") from error
         applied: bool = False
         ## 设备已经打开才走到这里，这时临时开一个采集句柄下发控制；
         ## 打开动作压掉原生日志，现场没接相机时也不刷屏
         with quietImageLibraryLog():
-            capture = imageLibrary.VideoCapture(index, imageLibrary.CAP_DSHOW)
+            if self._backend == BACKEND_V4L2:
+                capture = imageLibrary.VideoCapture(
+                    self._deviceAddr, imageLibrary.CAP_V4L2,
+                )
+            else:
+                try:
+                    index = int(self._deviceAddr)
+                except ValueError as error:
+                    raise EdgeError(
+                        ErrorCode.CONFIG, f"摄像头索引非法: {self._deviceAddr}",
+                    ) from error
+                capture = imageLibrary.VideoCapture(index, imageLibrary.CAP_DSHOW)
             try:
                 if not capture.isOpened():
                     raise EdgeError(ErrorCode.CAPTURE, f"摄像头打开失败: {self._deviceAddr}")
@@ -456,11 +509,16 @@ class CameraFactory:
                     reachabilityProbe: ReachabilityProbe | None = None,
                     frameSource: str = FRAME_SOURCE_CAMERA,
                     frameWidth: int = 0,
-                    frameHeight: int = 0) -> CameraDevice:
-        ## 纯数字视为 Windows 索引，其余视为 Linux 固定路径
+                    frameHeight: int = 0,
+                    frameFourcc: str = "") -> CameraDevice:
+        ## RK3588/麒麟：数字索引按 /dev/videoN 处理；Windows：数字索引走 DSHOW
         isIndex = bool(deviceAddr) and all(char in INDEX_CHARS for char in deviceAddr)
+        isLinux = sys.platform.startswith("linux")
+        if isLinux and isIndex:
+            deviceAddr = f"/dev/video{deviceAddr}"
+            isIndex = False
         backend = BACKEND_DSHOW if isIndex else BACKEND_V4L2
         return CameraDevice(
             deviceAddr, backend, frameReader, logger, focusPropertySetter,
-            reachabilityProbe, frameSource, frameWidth, frameHeight,
+            reachabilityProbe, frameSource, frameWidth, frameHeight, frameFourcc,
         )

@@ -17,15 +17,15 @@ from edge.interfaces.i_sinks import (
     IRecognitionSink,
     SignalSink,
 )
-from edge.modules.recognition.recognition_modes import (
-    DEDUP_BEST_CONFIDENCE,
-    DEDUP_FIRST,
-)
 
 ## @file edge/control/edge_control.py
 ## @brief 控制层门面：信号分发、重复请求复用应答、链路决策与一键停机严格串行
 ## @author 袁燕
 
+## @brief 汇总去重：重复货位保留首条
+DEDUP_FIRST: str = "first"
+## @brief 汇总去重：重复货位保留置信度高者
+DEDUP_BEST_CONFIDENCE: str = "best_confidence"
 ## @brief 协议帧类型；本控制层及装配层共用该别名
 CachedEvent = dict[str, object]
 ## @brief 帧发送器；返回值由链路状态机感知
@@ -233,6 +233,8 @@ class EdgeControl(BaseService, SignalSink, ICaptureSink, IRecognitionSink, IFram
         self._aggregationTimeoutSec: float = aggregationTimeoutSec
         ## @brief 在途请求的聚合截止时刻，键是请求标识
         self._scanDeadlines: dict[str, float] = {}
+        ## @brief 请求进入时刻，用于输出真实端到端聚合耗时
+        self._requestStartAt: dict[str, float] = {}
         ## @brief 各请求已确认失败的采集线程编号
         self._failedWorkers: dict[str, set[int]] = {}
         ## @brief 采集线程编号到当前请求标识的映射，失败回调据此归位请求
@@ -420,8 +422,10 @@ class EdgeControl(BaseService, SignalSink, ICaptureSink, IRecognitionSink, IFram
             self._pendingRequests[requestId] = seen + 1
             if seen == 0:
                 ## 首次登记时给出聚合截止时刻，超时未收齐就降级出帧
+                startedAt = monotonic()
+                self._requestStartAt[requestId] = startedAt
                 self._scanDeadlines[requestId] = (
-                    monotonic() + self._aggregationTimeoutSec
+                    startedAt + self._aggregationTimeoutSec
                 )
         return seen == 0
 
@@ -437,7 +441,6 @@ class EdgeControl(BaseService, SignalSink, ICaptureSink, IRecognitionSink, IFram
     ## @brief 自检预留空接口（D-01）；带模块前缀规避全局重名
     #  @return 无
     def selfCheckSystem(self) -> None:
-        # TODO: 自检逻辑后续实现时另起独立线程，不占用业务线程与主线程
         return None
 
     ## @brief TCP 信号回调：轻量转发到分发表
@@ -554,7 +557,9 @@ class EdgeControl(BaseService, SignalSink, ICaptureSink, IRecognitionSink, IFram
     #  @note 判定、清表与登记已完成应答都在同一把锁内完成，保证并发只出一次帧，
     #        也让重复请求复用取到完整应答而不是半成品。锁内调用的降级条目提供器
     #        由装配层注入，只允许按对照表做内存计算，不得回调控制层或做阻塞 IO。
-    def completeRequestIfReady(self, requestId: str) -> list[CachedEvent]:
+    def completeRequestIfReady(
+        self, requestId: str, reason: str = "实时收齐",
+    ) -> list[CachedEvent]:
         with self._stateLock:
             if requestId in self._completedAcks:
                 return []
@@ -566,6 +571,11 @@ class EdgeControl(BaseService, SignalSink, ICaptureSink, IRecognitionSink, IFram
             self._aggregations.pop(requestId, None)
             self._failedWorkers.pop(requestId, None)
             self._scanDeadlines.pop(requestId, None)
+            startedAt = self._requestStartAt.pop(requestId, None)
+            elapsedMs = (
+                (monotonic() - startedAt) * 1000.0
+                if startedAt is not None else 0.0
+            )
             template = self._ackTemplates.pop(requestId, None)
             ## 在途重复请求次数：同一请求回同样内容的应答应答次数，满足"只回同一结果"
             seen = self._pendingRequests.pop(requestId, 0)
@@ -587,6 +597,12 @@ class EdgeControl(BaseService, SignalSink, ICaptureSink, IRecognitionSink, IFram
         ## 同一请求的重复上报次数决定应答帧数，各帧内容完全相同；
         ## 满足"同一请求只回同一结果"，也满足上位机按 request_id 配对
         count = seen if seen > 0 else 1
+        self._logger.info(
+            MODULE_NAME,
+            f"聚合完成 req={requestId} 收敛原因={reason} "
+            f"端到端={elapsedMs:.2f}ms "
+            f"回报worker={sorted(reported)} 失败worker={sorted(failed)}",
+        )
         return [dict(frame) for _index in range(count)]
 
     ## @brief 构造降级条目：按线程编号取该线程应上报的未识别条目
@@ -640,7 +656,8 @@ class EdgeControl(BaseService, SignalSink, ICaptureSink, IRecognitionSink, IFram
     #  @param workerId 采集线程编号，NO_WORKER_ID 表示整轮都没跑起来
     #  @return 应答帧副本列表，收不齐时为空
     def enqueueDegradedFrame(self, requestId: str,
-                             workerId: int = NO_WORKER_ID) -> list[CachedEvent]:
+                             workerId: int = NO_WORKER_ID,
+                             reason: str = "实时收齐") -> list[CachedEvent]:
         if not requestId:
             return []
         with self._stateLock:
@@ -655,7 +672,7 @@ class EdgeControl(BaseService, SignalSink, ICaptureSink, IRecognitionSink, IFram
                     FIRST_WORKER_ID, FIRST_WORKER_ID + self._expectedWorkerCount,
                 ):
                     failed.add(index)
-        frames = self.completeRequestIfReady(requestId)
+        frames = self.completeRequestIfReady(requestId, reason=reason)
         for frame in frames:
             self.enqueueFrame(frame)
         return frames
@@ -822,6 +839,22 @@ class EdgeControl(BaseService, SignalSink, ICaptureSink, IRecognitionSink, IFram
         with self._stateLock:
             return requestId in self._completedAcks
 
+    ## @brief 直接登记某worker失败；用于请求开始时已确认离线的快速降级
+    #  @param workerId 线程编号
+    #  @param requestId 请求标识；为空时按当前映射解析
+    #  @return 本调用产生的应答帧列表
+    def markWorkerFailed(self, workerId: int, requestId: str = "") -> list[CachedEvent]:
+        effectiveRequestId = requestId or self.resolveWorkerRequestId(workerId)
+        with self._stateLock:
+            self._workerRequests[workerId] = effectiveRequestId
+        self._logger.info(
+            MODULE_NAME,
+            f"worker={workerId} 请求开始时已确认离线，登记为失败 req={effectiveRequestId}",
+        )
+        return self.enqueueDegradedFrame(
+            effectiveRequestId, workerId, reason="实时收齐",
+        )
+
     ## @brief 识别失败回调：记日志、上报失败帧并把该路标记为降级
     #  @param workerId 线程编号
     #  @param exception 推理异常
@@ -900,7 +933,7 @@ class EdgeControl(BaseService, SignalSink, ICaptureSink, IRecognitionSink, IFram
                 ):
                     if workerId not in reported:
                         failed.add(workerId)
-            frames.extend(self.completeRequestIfReady(requestId))
+            frames.extend(self.completeRequestIfReady(requestId, reason="兜底超时"))
         return frames
 
     ## @brief 供验收举证：注入的信号键

@@ -11,7 +11,7 @@ import tkinter.messagebox as messagebox
 import tkinter.ttk as ttk
 import xml.etree.ElementTree as ET
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -24,6 +24,11 @@ from edge.exceptions import EdgeError, ErrorCode
 from edge.infra.color_palette_loader import ColorPaletteLoader
 from edge.infra.mapping_loader import MappingItem, MappingLoader
 from edge.infra.ring_geometry_loader import RingGeometryLoader
+from edge.modules.recognition.color_sampling import (
+    RingColorSample,
+    hsvMatchesEntry,
+    sampleRingColor,
+)
 
 ## @file edge/tools/config_manage/calibration_app.py
 ## @brief 色环识别改造 e3 阶段标定软件：ROI/色环圆心标定、颜色表维护、导出自检
@@ -236,9 +241,6 @@ ADVANCED_HIDE_TEXT: str = "收起维护参数 ▾"
 LENS_SHOW_TEXT: str = "镜头配置（4K/焦点/变焦） ▸"
 LENS_HIDE_TEXT: str = "收起镜头配置 ▾"
 ## @brief 未分配摄像头的货位分组名
-UNASSIGNED_CAMERA_LABEL: str = "未分配"
-## @brief 货位清单全部镜头筛选项
-ALL_CAMERA_LABEL: str = "全部"
 ## @brief 货位清单列名
 POSITION_COLUMNS: tuple[str, ...] = ("货位号", "工具编号", "是否已标定", "预制颜色")
 ## @brief 货位清单列宽
@@ -459,36 +461,23 @@ def hsvInEntry(hsv: tuple[int, int, int], entry: ColorEntry) -> bool:
 
 
 ## @brief 判断 HSV 是否命中显示判定用的颜色区间
-#  @details 仅绿/黄绿边界与生产色表不同：实拍绿色右边缘 H=53 仍属绿块，
-#           原色表把 53 归入黄绿会造成跳色；显示判定改为黄绿 H<=49、绿 H>=50。
-#           其它色号完全复用 hsvInEntry，保证生产口径不被改动。
+#  @details 黄绿边界 H<=49、绿边界 H>=50 的实拍修正由共享 hsvMatchesEntry("display_stable") 执行，
+#           与生产读侧共享同一策略；严格色表口径校验仍由 hsvInEntry 负责。
 #  @param hsv 采样值（H, S, V）
 #  @param entry 颜色条目
-#  @return True 表示显示判定命中该颜色条目
+#  @return True 表示显示判定命中该颜色条目；未标定或 reserved 返回 False
 def hsvInDisplayEntry(hsv: tuple[int, int, int], entry: ColorEntry) -> bool:
-    if entry.code not in (YELLOW_GREEN_COLOR_CODE, GREEN_COLOR_CODE):
-        return hsvInEntry(hsv, entry)
     if entry.isReserved or not entry.isConfigured:
         return False
-    hue, saturation, value = hsv
-    if entry.code == YELLOW_GREEN_COLOR_CODE:
-        hueMatches = entry.hMin <= hue <= min(entry.hMax, DISPLAY_YELLOW_GREEN_H_MAX)
-    else:
-        hueMatches = min(entry.hMin, DISPLAY_GREEN_H_MIN) <= hue <= entry.hMax
-    return (
-        hueMatches
-        and entry.sMin <= saturation <= entry.sMax
-        and entry.vMin <= value <= entry.vMax
-    )
+    return hsvMatchesEntry(hsv, entry, "display_stable")
 
 
 ## @brief 圆盘内内圈逐像素识别色号并等权投票，含有效像素占比门限
-#  @details 只取内圈圆盘像素（半径按 ACTUAL_CORE_RATIO 收缩）避开色带边缘混色；
+#  @details 调用共享 sampleRingColor 的 display_stable 策略：只取内圈圆盘像素避开色带边缘混色；
 #           命中 0~5 六色的像素每像素计 1 票，同票取小色号；
-#           绿/黄绿采用显示专用边界，避免绿色块边缘 H=53 被硬区间判成黄绿；
-#           命中像素占采样总数不足 RING_VOTE_VALID_RATIO_MIN 判"没认出"，避免少数反光独自胜出；
-#           胜出票数占命中票数不足 confidenceMin 也判"没认出"，
-#           -1 语义由 recognizeColorAt 维持。
+#           绿/黄绿边界与生产读侧共享，避免绿色块边缘 H=53 被硬区间判成黄绿；
+#           有效占比 RING_VOTE_VALID_RATIO_MIN 与一致率 confidenceMin 门限均由共享模块执行，
+#           未达门限时 code 为 None；-1 语义由 recognizeColorAt 维持。
 #  @param hsvFrame 原图 HSV 三通道数组
 #  @param cx 圆心 X
 #  @param cy 圆心 Y
@@ -500,46 +489,12 @@ def detectRingColorVote(
     hsvFrame: np.ndarray, cx: int, cy: int, radius: int,
     colors: dict[int, ColorEntry], confidenceMin: float = RING_VOTE_CONFIDENCE_MIN,
 ) -> tuple[int | None, float, int]:
-    height: int = int(hsvFrame.shape[ARRAY_FIRST_INDEX])
-    width: int = int(hsvFrame.shape[ARRAY_SECOND_INDEX])
-    safeRadius: int = max(RING_VOTE_RADIUS_MIN, radius)
-    coreRadius: float = safeRadius * ACTUAL_CORE_RATIO
-    left: int = max(NUMERIC_MIN, cx - safeRadius)
-    top: int = max(NUMERIC_MIN, cy - safeRadius)
-    right: int = min(width - PIXEL_SPAN, cx + safeRadius)
-    bottom: int = min(height - PIXEL_SPAN, cy + safeRadius)
-    if left > right or top > bottom:
-        return (None, NUMERIC_MIN_FLOAT, NUMERIC_MIN)
-    gridY, gridX = np.ogrid[top:bottom + PIXEL_SPAN, left:right + PIXEL_SPAN]
-    mask = (
-        (gridX - cx) ** CENTER_DIVISOR + (gridY - cy) ** CENTER_DIVISOR
-        <= coreRadius ** CENTER_DIVISOR
+    sample: RingColorSample = sampleRingColor(
+        hsvFrame, cx, cy, radius, colors,
+        ACTUAL_CORE_RATIO, confidenceMin, RING_VOTE_VALID_RATIO_MIN,
+        "display_stable",
     )
-    region: np.ndarray = hsvFrame[top:bottom + PIXEL_SPAN, left:right + PIXEL_SPAN]
-    pixels: np.ndarray = region[mask]
-    if int(pixels.size) == NUMERIC_MIN:
-        return (None, NUMERIC_MIN_FLOAT, NUMERIC_MIN)
-    counts: dict[int, int] = {}
-    for pixel in pixels:
-        hsv = (int(pixel[ARRAY_FIRST_INDEX]), int(pixel[ARRAY_SECOND_INDEX]),
-               int(pixel[ARRAY_THIRD_INDEX]))
-        ## 只给0~5六色编码投票；6~9/reserved 像素视为"非本方案颜色"，不计票
-        for code in range(COLOR_CODE_MIN, USABLE_COLOR_MAX + INDEX_STEP):
-            if hsvInDisplayEntry(hsv, colors[code]):
-                counts[code] = counts.get(code, NUMERIC_MIN) + PIXEL_SPAN
-                break
-    totalVotes: int = int(sum(counts.values()))
-    if totalVotes == NUMERIC_MIN:
-        return (None, NUMERIC_MIN_FLOAT, NUMERIC_MIN)
-    ## 命中像素占采样总数的比例不足时判未识别，避免少数反光像素以100%一致率胜出
-    validRatio: float = float(totalVotes) / float(len(pixels))
-    if not math.isfinite(validRatio) or validRatio < RING_VOTE_VALID_RATIO_MIN:
-        return (None, validRatio, totalVotes)
-    winner: int = max(counts, key=lambda code: (counts[code], -code))
-    agreement: float = counts[winner] / totalVotes
-    if not math.isfinite(agreement) or agreement < confidenceMin:
-        return (None, agreement, totalVotes)
-    return (winner, agreement, totalVotes)
+    return (sample.code, sample.agreement, sample.matched)
 
 
 ## @brief 把任意色号夹到可用的 0~5 六色范围（非法/未识别一律回退 0，绝不外泄 -1 或 reserved）
@@ -1565,7 +1520,9 @@ class CalibrationApp(tk.Tk):
         self._lensFocusVar: tk.StringVar = tk.StringVar(value=str(FOCUS_POSITION_MIN))
         self._lensZoomVar: tk.StringVar = tk.StringVar(value=str(ZOOM_POSITION_MIN))
         self._lensFourccVar: tk.StringVar = tk.StringVar(value=FOURCC_DEFAULT)
-        self._positionFilterVar: tk.StringVar = tk.StringVar(value=ALL_CAMERA_LABEL)
+        self._positionFilterVar: tk.StringVar = tk.StringVar(
+            value=f"CAM{CAMERA_MIN}"
+        )
         self.title(f"色环标定软件 e3（只读 {configPath.name}）")
         self.geometry(f"{WINDOW_WIDTH}x{WINDOW_HEIGHT}")
         try:
@@ -1706,9 +1663,6 @@ class CalibrationApp(tk.Tk):
             cameraFrame, text="打开相机", command=self._openCamera
         ).pack(side=tk.LEFT, padx=PADDING)
         ttk.Button(
-            cameraFrame, text="关闭相机", command=self._closeCamera
-        ).pack(side=tk.LEFT, padx=PADDING)
-        ttk.Button(
             cameraFrame, text="拍照", command=self._capturePhoto
         ).pack(side=tk.LEFT, padx=PADDING)
         ttk.Button(
@@ -1726,22 +1680,7 @@ class CalibrationApp(tk.Tk):
             parent, text="货位清单（mapping.xml 驱动）", padding=PADDING
         )
         positionFrame.pack(fill=tk.X)
-        filterRow: ttk.Frame = ttk.Frame(positionFrame)
-        filterRow.pack(fill=tk.X)
-        ttk.Label(filterRow, text="镜头分组").pack(side=tk.LEFT, padx=PADDING)
-        cameraLabels: list[str] = [
-            ALL_CAMERA_LABEL, UNASSIGNED_CAMERA_LABEL,
-            *[f"CAM{index}" for index in DEFAULT_CAMERA_INDICES],
-        ]
-        self._positionFilterCombo: ttk.Combobox = ttk.Combobox(
-            filterRow, values=cameraLabels, state="readonly", width=COMBO_WIDTH
-        )
-        self._positionFilterCombo.current(DEFAULT_CAMERA_SELECTION_INDEX)
-        self._positionFilterCombo.pack(side=tk.LEFT, padx=PADDING)
-        self._positionFilterCombo.bind("<<ComboboxSelected>>", self._onPositionFilterChanged)
-        ttk.Button(
-            filterRow, text="刷新清单", command=self._loadPositionList
-        ).pack(side=tk.LEFT, padx=PADDING)
+        ## 镜头分组由相机选择框驱动，默认CAM1；不提供独立筛选和刷新按钮
         treeFrame: ttk.Frame = ttk.Frame(positionFrame)
         treeFrame.pack(fill=tk.X)
         self._positionTree: ttk.Treeview = ttk.Treeview(
@@ -1757,6 +1696,7 @@ class CalibrationApp(tk.Tk):
         self._positionTree.pack(side=tk.LEFT, fill=tk.X, expand=True)
         treeScroll.pack(side=tk.RIGHT, fill=tk.Y)
         self._positionTree.bind("<<TreeviewSelect>>", self._onPositionSelected)
+        self._positionTree.bind("<Button-3>", self._onPositionRightClick)
 
     ## @brief 搭建主画面区：带滚动条的 Frame+Canvas，尺寸随缩放变化
     #  @param parent 父容器
@@ -1910,14 +1850,39 @@ class CalibrationApp(tk.Tk):
     def _setStatus(self, message: str) -> None:
         self._statusVar.set(message)
 
-    ## @brief 打开当前界面选中的相机路号
-    def _openCamera(self) -> None:
-        # 换帧序列，清空实际色缓存避免串味
+    ## @brief 标注编辑门禁：相机未打开时禁止重标、拖拽、清空与写盘
+    #  @param action 操作名称，仅用于状态提示
+    #  @return 允许编辑返回 True；相机未打开返回 False
+    def _requireOpenCameraForEdit(self, action: str) -> bool:
+        if self._capture is not None and self._currentFrame is not None:
+            return True
+        self._setStatus(f"请先打开相机，再{action}")
+        return False
+
+    ## @brief 释放当前相机句柄；内部切换使用，不写“相机已关闭”状态
+    #  @return 无
+    def _releaseOpenCamera(self) -> None:
+        if self._capture is None:
+            return
+        self._capture.release()
+        self._capture = None
+        self._openCameraIndex = None
+        self._currentFrame = None
+        self._hsvFrame = None
+        self._exitRoiZoom(redraw=False)
+
+    ## @brief 打开指定相机路号；若已有相机先释放，避免切换时句柄占用
+    #  @param cameraIndex 界面路号（1~10）
+    #  @param switchFromOpen 是否由相机切换触发；手动打开为 False
+    #  @return 无
+    def _openCameraByIndex(self, cameraIndex: int,
+                           switchFromOpen: bool = False) -> None:
         self._clearActualColorCache()
         if self._capture is not None:
-            self._setStatus("相机已打开，请先关闭")
-            return
-        cameraIndex: int = int(self._cameraCombo.get())
+            if not switchFromOpen:
+                self._setStatus("相机已打开，请先关闭")
+                return
+            self._releaseOpenCamera()
         if cameraIndex < CAMERA_MIN or cameraIndex > len(self._cameraIndices):
             self._setStatus(
                 f"配置 camera_indices 仅 {len(self._cameraIndices)} 路，无法选择第 {cameraIndex} 路"
@@ -1944,20 +1909,9 @@ class CalibrationApp(tk.Tk):
             f"档位 {profile.frameWidth}x{profile.frameHeight} {profile.frameFourcc or '默认'}）"
         )
 
-    ## @brief 关闭当前相机并释放句柄
-    def _closeCamera(self) -> None:
-        # 换帧序列，清空实际色缓存避免串味
-        self._clearActualColorCache()
-        if self._capture is None:
-            self._setStatus("相机未打开")
-            return
-        self._capture.release()
-        self._capture = None
-        self._openCameraIndex = None
-        self._currentFrame = None
-        self._hsvFrame = None
-        self._exitRoiZoom(redraw=False)
-        self._setStatus("相机已关闭")
+    ## @brief 打开当前界面选中的相机路号
+    def _openCamera(self) -> None:
+        self._openCameraByIndex(int(self._cameraCombo.get()))
 
     ## @brief 把当前原始帧按实际分辨率拍照存盘，并在状态栏给出完整路径
     def _capturePhoto(self) -> None:
@@ -2388,6 +2342,8 @@ class CalibrationApp(tk.Tk):
     #  @details 双击的前两次单击最多写入临时圆心，这里统一清空；随后拖拽即可重新框 ROI
     #  @param event 画布鼠标事件
     def _onRedrawRoi(self, event: tk.Event[tk.Canvas]) -> None:
+        if not self._requireOpenCameraForEdit("双击重标"):
+            return
         self._clearActualColorCache()
         self._exitRoiZoom(redraw=False)
         self._roi = None
@@ -2401,8 +2357,7 @@ class CalibrationApp(tk.Tk):
     ## @brief 左键按下：无 ROI 时框选 ROI，有 ROI 时点选色环圆心
     #  @param event 画布鼠标事件
     def _onMouseDown(self, event: tk.Event[tk.Canvas]) -> None:
-        if self._currentFrame is None:
-            self._setStatus("请先打开相机")
+        if not self._requireOpenCameraForEdit("画布标注"):
             return
         point: tuple[int, int] = self._canvasToImage(event.x, event.y)
         if self._roi is None:
@@ -2415,7 +2370,7 @@ class CalibrationApp(tk.Tk):
     ## @brief 左键拖动：更新 ROI 预览
     #  @param event 画布鼠标事件
     def _onMouseMove(self, event: tk.Event[tk.Canvas]) -> None:
-        if self._dragStart is None:
+        if self._capture is None or self._dragStart is None:
             return
         self._dragCurrent = self._canvasToImage(event.x, event.y)
         self._drawOverlay()
@@ -2423,7 +2378,7 @@ class CalibrationApp(tk.Tk):
     ## @brief 左键松开：提交 ROI 并进入 ROI 局部放大态，由人工逐次点选 5 个圆心
     #  @param event 画布鼠标事件
     def _onMouseUp(self, event: tk.Event[tk.Canvas]) -> None:
-        if self._dragStart is None:
+        if self._capture is None or self._dragStart is None:
             return
         endPoint: tuple[int, int] = self._canvasToImage(event.x, event.y)
         startX, startY = self._dragStart
@@ -2508,34 +2463,46 @@ class CalibrationApp(tk.Tk):
         )
 
     ## @brief 由当前界面状态构造一条标定记录
+    #  @param preserveCamera 是否保留已有货位的原相机归属；普通保存为真，右键移动为假
     #  @return 已去 A- 的货位标定记录
     #  @raises EdgeError ROI 或圆心不足时抛出
-    def _buildCurrentRow(self) -> CalibrationRow:
+    def _buildCurrentRow(self, preserveCamera: bool = True) -> CalibrationRow:
         if self._roi is None:
             raise EdgeError(ErrorCode.CONFIG, "请先框选 ROI")
         if len(self._rings) != RING_COUNT:
             raise EdgeError(
                 ErrorCode.CONFIG, f"需要 {RING_COUNT} 个色环圆心，当前 {len(self._rings)} 个"
             )
-        cameraIndex: int = int(self._cameraCombo.get())
-        if cameraIndex < CAMERA_MIN or cameraIndex > len(self._cameraIndices):
-            raise EdgeError(
-                ErrorCode.CONFIG,
-                f"配置 camera_indices 仅 {len(self._cameraIndices)} 路，第 {cameraIndex} 路不可用",
-            )
-        deviceIndex: int = self._cameraIndices[cameraIndex - CAMERA_MIN]
+        position: str = normalizePosition(self._positionVar.get())
+        savedRow: CalibrationRow | None = self._savedRowForPosition(position)
+        if preserveCamera and savedRow is not None:
+            cameraIndex: int = savedRow.cameraIndex
+            deviceIndex: int = savedRow.deviceIndex
+        else:
+            cameraIndex = int(self._cameraCombo.get())
+            if cameraIndex < CAMERA_MIN or cameraIndex > len(self._cameraIndices):
+                raise EdgeError(
+                    ErrorCode.CONFIG,
+                    f"配置 camera_indices 仅 {len(self._cameraIndices)} 路，"
+                    f"第 {cameraIndex} 路不可用",
+
+                )
+            deviceIndex = self._cameraIndices[cameraIndex - CAMERA_MIN]
         return CalibrationRow(
             cameraIndex=cameraIndex,
             deviceIndex=deviceIndex,
-            position=normalizePosition(self._positionVar.get()),
+            position=position,
             roi=self._roi,
             rings=list(self._rings),
             referenceWidth=self._referenceWidth,
             referenceHeight=self._referenceHeight,
+            isCalibration=savedRow.isCalibration if savedRow is not None else True,
         )
 
     ## @brief 清空当前 ROI、圆心与拖动状态
     def _clearCurrent(self) -> None:
+        if not self._requireOpenCameraForEdit("清空当前标定"):
+            return
         # 换货位/换帧序列，清空实际色缓存避免串味
         self._clearActualColorCache()
         self._exitRoiZoom(redraw=False)
@@ -2649,20 +2616,16 @@ class CalibrationApp(tk.Tk):
     ## @brief 按镜头筛选并刷新货位清单 Treeview
     def _refreshPositionTree(self) -> None:
         self._positionTree.delete(*self._positionTree.get_children())
-        filterLabel: str = self._positionFilterCombo.get()
-        selectedCamera: int | None = None
-        if filterLabel not in (ALL_CAMERA_LABEL, UNASSIGNED_CAMERA_LABEL):
-            selectedCamera = parseFiniteInt(
-                filterLabel[len("CAM"):], NUMERIC_MIN, CAMERA_MIN, CAMERA_MAX
-            )
+        filterLabel: str = self._positionFilterVar.get()
+        selectedCamera: int = parseFiniteInt(
+            filterLabel[len("CAM"):], NUMERIC_MIN, CAMERA_MIN, CAMERA_MAX
+        )
         calibrated: set[str] = {
             row.position for row in self._calibrationRows if row.isCalibration
         }
         known: set[str] = {entry.position for entry in self._positionEntries}
         for entry in self._positionEntries:
-            if filterLabel == UNASSIGNED_CAMERA_LABEL and entry.cameraIndex is not None:
-                continue
-            if selectedCamera is not None and entry.cameraIndex != selectedCamera:
+            if entry.cameraIndex != selectedCamera:
                 continue
             self._positionTree.insert(
                 "", tk.END,
@@ -2677,7 +2640,7 @@ class CalibrationApp(tk.Tk):
         for row in self._calibrationRows:
             if row.position in known:
                 continue
-            if selectedCamera is not None and row.cameraIndex != selectedCamera:
+            if row.cameraIndex != selectedCamera:
                 continue
             self._positionTree.insert(
                 "", tk.END,
@@ -2688,10 +2651,92 @@ class CalibrationApp(tk.Tk):
                 ),
             )
 
-    ## @brief 镜头分组筛选变化
-    #  @param event Combobox 选择事件
-    def _onPositionFilterChanged(self, event: tk.Event[ttk.Combobox]) -> None:
-        self._refreshPositionTree()
+    ## @brief 货位清单右键：显示“移动到 CAMn”菜单
+    #  @param event 右键事件
+    def _onPositionRightClick(self, event: tk.Event[ttk.Treeview]) -> None:
+        itemId: str = self._positionTree.identify_row(event.y)
+        if not itemId:
+            return
+        self._positionTree.selection_set(itemId)
+        values: tuple[str, ...] = tuple(self._positionTree.item(itemId, "values"))
+        if not values:
+            return
+        position: str = str(values[ARRAY_FIRST_INDEX])
+        menu: tk.Menu = tk.Menu(self, tearoff=0)
+        for cameraIndex in range(CAMERA_MIN, len(self._cameraIndices) + 1):
+            menu.add_command(
+                label=f"移动到 CAM{cameraIndex}",
+                command=lambda target=cameraIndex: self._movePositionToCamera(
+                    position, target,
+                ),
+            )
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
+    ## @brief 把指定货位移动到目标相机；只改归属，不复制ROI和圆心
+    #  @param position 去 A- 的货位号
+    #  @param cameraIndex 目标相机路号
+    #  @return 无
+    def _movePositionToCamera(self, position: str, cameraIndex: int) -> None:
+        unsavedPosition: str | None = self._currentUnsavedPosition()
+        if unsavedPosition is not None:
+            answer: bool | None = messagebox.askyesnocancel(
+                "未保存定位",
+                f"货位 {unsavedPosition} 的定位尚未保存，是否保存后再移动？",
+            )
+            if answer is None:
+                self._setStatus("已取消移动，当前定位保持不变")
+                return
+            if answer and not self._saveCurrentRowCore(refreshTree=False):
+                self._setStatus("当前定位保存失败，已取消移动")
+                return
+        rowIndex: int | None = next(
+            (
+                index for index, row in enumerate(self._calibrationRows)
+                if row.position == position
+            ),
+            None,
+        )
+        if rowIndex is None:
+            self._setStatus(f"货位 {position} 尚无定位数据，不能移动")
+            return
+        currentRow: CalibrationRow = self._calibrationRows[rowIndex]
+        if currentRow.cameraIndex == cameraIndex:
+            self._setStatus(f"货位 {position} 已在 CAM{cameraIndex}")
+            return
+        if any(
+            row.position == position and row.cameraIndex == cameraIndex
+            for index, row in enumerate(self._calibrationRows)
+            if index != rowIndex
+        ):
+            self._setStatus(f"CAM{cameraIndex} 已存在货位 {position}，不能重复移动")
+            return
+        originalRows: list[CalibrationRow] = list(self._calibrationRows)
+        deviceIndex: int = self._cameraIndices[cameraIndex - CAMERA_MIN]
+        movedRow: CalibrationRow = replace(
+            currentRow, cameraIndex=cameraIndex, deviceIndex=deviceIndex,
+        )
+        self._calibrationRows[rowIndex] = movedRow
+        if not self._writeConfigNow():
+            self._calibrationRows = originalRows
+            self._setStatus(f"货位 {position} 移动写盘失败，已保留原归属")
+            return
+        for entry in self._positionEntries:
+            if entry.position == position:
+                entry.cameraIndex = cameraIndex
+                break
+        self._clearActualColorCache()
+        self._positionFilterVar.set(f"CAM{cameraIndex}")
+        self._cameraCombo.set(str(cameraIndex))
+        if self._capture is not None:
+            self._openCameraByIndex(cameraIndex, switchFromOpen=True)
+        self._refreshPositionTreeQuietly()
+        self._refreshSummary()
+        self._setStatus(
+            f"货位 {position} 已移动到 CAM{cameraIndex}，geometry.xml 已更新"
+        )
 
     ## @brief 在抑制 Treeview 选中事件的前提下刷新货位清单
     def _refreshPositionTreeQuietly(self) -> None:
@@ -2729,10 +2774,6 @@ class CalibrationApp(tk.Tk):
             position: str = normalizePosition(rawPosition)
         except EdgeError:
             position = rawPosition
-        try:
-            currentCamera: int = int(str(self._cameraCombo.get()).strip())
-        except (TypeError, ValueError):
-            currentCamera = -1
         savedRow: CalibrationRow | None = self._savedRowForPosition(position)
         if savedRow is None:
             return position
@@ -2740,11 +2781,8 @@ class CalibrationApp(tk.Tk):
             (int(ring.index), int(ring.cx), int(ring.cy), int(ring.radius))
             for ring in savedRow.rings
         )
-        if (
-            currentCamera != savedRow.cameraIndex
-            or self._roi != savedRow.roi
-            or self._currentRingGeometry() != savedRings
-        ):
+        ## 相机下拉只是查看上下文，切换相机不算定位修改；归属移动只能由右键菜单显式触发
+        if self._roi != savedRow.roi or self._currentRingGeometry() != savedRings:
             return position
         return None
 
@@ -2772,6 +2810,8 @@ class CalibrationApp(tk.Tk):
     #  @param refreshTree 是否在成功后刷新货位清单
     #  @return True 表示已写入配置文件；False 表示构造失败或写盘失败
     def _saveCurrentRowCore(self, *, refreshTree: bool = True) -> bool:
+        if not self._requireOpenCameraForEdit("保存货位定位"):
+            return False
         try:
             row: CalibrationRow = self._buildCurrentRow()
         except EdgeError as error:
@@ -2888,6 +2928,8 @@ class CalibrationApp(tk.Tk):
 
     ## @brief 用当前 ROI/圆心新增或覆盖选中货位，写盘前弹窗确认
     def _updateCurrentPosition(self) -> None:
+        if not self._requireOpenCameraForEdit("更新货位"):
+            return
         try:
             row: CalibrationRow = self._buildCurrentRow()
         except EdgeError as error:
@@ -2943,10 +2985,15 @@ class CalibrationApp(tk.Tk):
     def _onLensCameraSelected(self, event: tk.Event[ttk.Combobox]) -> None:
         self._syncLensInputs(int(self._lensCameraCombo.get()))
 
-    ## @brief 主相机选择变化时同步镜头配置区
+    ## @brief 主相机选择变化时同步镜头配置区、货位清单，并自动切换已打开相机
     #  @param event Combobox 选择事件
     def _onCameraSelected(self, event: tk.Event[ttk.Combobox]) -> None:
-        self._syncLensInputs(int(self._cameraCombo.get()))
+        cameraIndex: int = int(self._cameraCombo.get())
+        self._syncLensInputs(cameraIndex)
+        self._positionFilterVar.set(f"CAM{cameraIndex}")
+        self._refreshPositionTreeQuietly()
+        if self._capture is not None:
+            self._openCameraByIndex(cameraIndex, switchFromOpen=True)
 
     ## @brief 把镜头配置区当前 UI 值解析成一路 profile
     #  @return （路号, 该路镜头配置）；数值先判有限再取范围
