@@ -67,8 +67,8 @@ python -m edge.main
 ## 三、配置文件在哪儿、每个键什么意思
 
 主配置：`edge/config/config.ini`。
-同目录下还有两个 CSV（`roi_binding.csv` 识别台账、`class_item_map.csv` 类别组合表），
-它们的字段含义见 `edge/config/README.md`。
+色环识别数据由 `geometry.xml`、`mapping.xml`、`color_palette.xml` 三份 XML 提供，
+启动时强一致校验；旧 ROI CSV 台账不参与生产识别。
 
 **配置文件自身**固定在工程目录内的 `edge/config/config.ini`，从仓库根启动还是从
 `edge/` 目录启动，读到的都是同一份文件，不受启动时工作目录影响。
@@ -161,43 +161,38 @@ python -m edge.main
 > 失败是 `8 路相机对焦未生效：原因`，不会逐路刷屏。
 > 相机没打开导致的下发失败会在汇总原因里写明是哪几路。
 
-### 3.4 `[recognition]` 识别
+### 3.4 `[recognition]` 识别（生产强制色环）
+
+生产代码只允许 `colorRing` 一种算法：Worker 直接调用 `ColorRingEngine.recognizeFrameByWorker`
+产出四键协议条目，YOLO、crop/marker/拼图后处理与 `roi_binding.csv` 均已退出主链。
 
 | 键 | 当前值 | 含义 |
 | --- | --- | --- |
-| `save_dirs` | `./output/recog/w1..w4` | 4 组识别线程各自的目录，程序自动创建 |
-| `save_panorama` | `false` | 是否存拼接后的全景大图：生产口径 `false`（只在内存识别、不写图）；调试标定设 `true`，把每组全景写进对应识别目录，供人工标 ROI |
-| `model_path` | `./weights/yolov8n.rknn` | 模型权重路径（正式交付为 RKNN 量化权重） |
-| `infer_timeout_sec` | `3.0` | 单次推理超时上限 |
-| `roi_binding_csv` | `./config/roi_binding.csv` | ROI 对照表路径 |
-| `require_roi_binding` | `true` | **是否强制装载 ROI 对照表**，见下一节 |
-| `aggregation_timeout_sec` | `5.0` | 一次全柜扫描的聚合等待上限，超时按降级出帧 |
-| `inference_backend` | `rknn` | 推理后端；正式交付固定 RKNN，换后端需重新标定 |
-| `nms_iou_threshold` | `0.45` | 同类别非极大值抑制的重叠阈值 |
-| `min_confidence` | `0.85` | 置信度门槛，单一来源；roi_binding.csv 每行 confidence 可覆盖 |
-| `recognition_mode` | `crop` | 识别模式：`stitch`=左右拼全景推理一次（原口径）；`crop`=每路按比例裁剪后独立识别（8 路单摄配套） |
-| `crop_cam1` | `0.10,0.00,1.00,1.00` | CAM1 裁剪矩形，归一化 0~1（x1,y1,x2,y2，相对该路画面）；`0,0,1,1`=全图不裁 |
-| `crop_cam2` | `0.00,0.00,0.30,1.00` | CAM2 裁剪矩形，含义同上；键缺省=全图不裁 |
-| `crop_cam3` | `0.00,0.00,1.00,1.00` | CAM3 裁剪矩形，含义同上 |
-| `crop_cam4` | `0.00,0.00,1.00,1.00` | CAM4 裁剪矩形，含义同上 |
-| `crop_cam5` | `0.10,0.00,1.00,1.00` | CAM5 裁剪矩形，含义同上 |
-| `crop_cam6` | `0.00,0.00,0.30,1.00` | CAM6 裁剪矩形，含义同上 |
-| `crop_cam7` | `0.00,0.00,1.00,1.00` | CAM7 裁剪矩形，含义同上 |
-| `crop_cam8` | `0.00,0.00,1.00,1.00` | CAM8 裁剪矩形，含义同上 |
-| `dedup_strategy` | `best_confidence` | 汇总去重策略：`first`=重复货位保留首条（原口径）；`best_confidence`=同货位取置信度高者 |
-| `draw_roi_overlay` | `false` | 调试存图是否叠加绘制 ROI 矩形框与货位标识：`true`=存图上画绿框并标 `货位号 [标志类别]`；生产口径 `false` |
-| `algorithm` | `colorRing` | 识别算法：`colorRing`=按色环编码识别（默认）；`yolo`=原 YOLO 链路 |
-| `color_ring_config_dir` | `./config` | 色环三表目录，含 color_palette.xml / geometry.xml / mapping.xml |
+| `save_dirs` | `./output/recog/w1..w4` | 识别线程各自的结果目录，程序自动创建 |
+| `infer_timeout_sec` | `3.0` | 单次识别超时上限 |
+| `aggregation_timeout_sec` | `5.0` | 一次全柜扫描的聚合等待上限 |
+| `algorithm` | `colorRing` | 协议兼容保留项；无论写何值，生产均强制 colorRing |
+| `color_ring_config_dir` | `./config` | 色环三表目录：color_palette.xml / geometry.xml / mapping.xml |
+| `color_ring_confidence` | `0.6` | 单环一致率门限，与标定软件共享 |
+| `color_ring_core_ratio` | `0.6` | 采样内圈比例，避开色带边缘混色 |
+| `color_ring_min_sharpness` | `0.0` | 失焦门限；`0`=不检查 |
+| `color_ring_sample_radius` | `3` | 基准采样半径（基准画布像素），与标定软件共享 |
+| `color_ring_fallback_radius` | `4` | 基准未识别时的补充采样半径 |
+| `color_ring_valid_ratio` | `0.6` | 命中像素占采样像素的下限，低于该值判未识别 |
+| `color_ring_match_policy` | `display_stable` | 色号匹配策略；与标定软件保持一致（绿/黄绿边界修正） |
+| `color_ring_confirm_frames` | `1` | 生产默认单帧输出；跨帧确认会增加延迟与串帧风险 |
+| `color_ring_cache_frames` | `0` | 生产默认关闭缓存；仅在连续视频流场景按需开启 |
 
-### 3.5 `require_roi_binding`：识别清单给不出来怎么办
+### 3.5 识别清单来源
 
-**现场识别清单暂时给不出来时，把 `require_roi_binding` 保持为 `false`。** 此时：
+识别清单来自三份 XML：mapping.xml（货位与期望色）、geometry.xml（ROI 与 5 环坐标）、
+color_palette.xml（0~5 六色 + 10 空位色）。启动时强校验三表：
 
-- 对照表缺失或为空 → **不阻断启动**，记一条 error 级日志
-  `识别能力不可用：未装载 ROI 对照表`，进程照常起来；
-- 周期帧**照发**，`camera_status` 如实反映相机在位情况；
-- 收到识别请求 → 立刻回一帧 `{"type":"recognize_ack","request_id":"...","items":[]}`，
-  上位机马上弹"识别清单为空/覆盖不全"告警，**不用干等 3 秒 × 3 次重发、9 秒后才报超时**。
+- 货位集合双向一致；
+- geometry 的 5 位 color_Index 逐位等于 mapping 的 colorCodes；
+- 色表覆盖 0~5 与保留色 10。
+
+任一不一致直接启动失败，不再使用 `roi_binding.csv` 或静默降级。
 
 正式上线、要求"必须带完整台账上线"时，把它改成 `true`：
 装载不到对照表就**启动即失败**，防止带病运行。
@@ -229,9 +224,9 @@ python -m edge.main
 
 ### 3.8 标定软件使用须知（非配置项）
 
-标定软件位于 `edge/tools/config_manage/`，运行前先停止生产程序以免抢占摄像头。
-它从 `mapping.xml` 读取货位清单，按摄像头列出货位供选择，选中后框 ROI 与点 5 个圆心；
-画面支持滚轮缩放、右键拖动平移，便于 4K 图上精准取色。
+标定软件位于 `edge/tools/config_manage/`。它从 `mapping.xml` 读取货位清单，
+按摄像头列出货位供选择，选中后框 ROI 并手动点 5 个圆心；色号从 mapping 自动带入，
+实际色显示与生产识别共用 `color_ring_match_policy` 与采样参数，用于当场核对。
 
 ---
 
@@ -384,13 +379,10 @@ capture_mode = auto
 `camera_status` 只报 1 路 `CAM1`，如实上报，不为了凑满 8 路而虚报：
 相机打开成功就是 `ok`，没打开就是 `offline`。周期帧仍是每 3 秒一帧，其余字段和 8 路时一样。
 
-**第三步：ROI 四角点要对得上**
+**第三步：色环圆心要和当前分辨率匹配**
 
-`edge/config/roi_binding.csv` 里的四角点样例是按 **640×480** 标定的
-（`rect_x2` 最大 640、`rect_y2` 最大 480）。单摄不拼接，全景就是这一帧原图，
-内置摄像头恰好是 640×480 时四角点正好对得上；**换成别的分辨率要按新原图尺寸重新标定四角点**，
-否则裁剪会越界或框错位置。对照表 4 行货位在单摄下会全部归一到 worker 1，
-`recognize_ack` 的 `items[]` 仍是 4 条，货位不重复、不丢失。
+生产主链不再读取 ROI CSV。每个货位的 ROI 与 5 个圆心来自 `geometry.xml`。
+更换采集分辨率后，必须用标定软件重新写入对应货位坐标；否则缩放后的圆心会偏离色环。
 
 **实测证据**（笔记本内置摄像头，`camera_indices = 0`）：
 
@@ -439,24 +431,24 @@ camera_indices = 1,2,3,4,5,6,7,8
 
 1. 上位机有没有在 `tcp.host:tcp.port` 上监听？边缘机是**客户端**，上位机不监听就连不上；
 2. 日志里有没有 `link UP`？没有就是没连上，日志里有 `连接失败` 和退避重试记录；
-3. 日志里有没有 `识别能力不可用`？有的话是 ROI 对照表没装载，
-   按 3.6 的口径处理；这**不影响**周期帧发送，只影响识别应答；
+3. 日志里有没有三表强一致校验失败？有的话按 `geometry.xml`、`mapping.xml`、
+   `color_palette.xml` 的色号配置修复；这会在启动时直接阻断；
 4. 防火墙有没有放行该端口。
 
-### 6.5 `识别能力不可用：未装载 ROI 对照表`
+### 6.5 `三表强一致校验失败`
 
-**原因**：`roi_binding_csv` 指的路径没有表，或表只有表头没有数据行。
+**原因**：`geometry.xml` 的 5 位 `color_Index` 与 `mapping.xml` 的 `colorCodes` 不一致，
+或两者货位集合不同，或色表缺少 0~5 / 保留空位色。
 
-**处理**：现场联调口径保持 `require_roi_binding = false`，程序降级运行、周期帧照发；
-生产上线口径改成 `true`，此时会启动即失败，逼着把台账补齐。
+**处理**：用标定软件重新写入对应货位，或修复 XML；修复前生产不启动。
 
 ### 6.6 相机全是 `offline`
 
 **原因**：相机没接好，或者 `camera_indices` 的取值与现场实际编号对不上。
 
-**处理**：`camera_indices` 的**顺序**决定 `CAM1` 到 `CAM8` 的物理编号，
-**取值**直接作为设备索引使用。现场按 1 起编号就填 `1..8`，
-按 0 起编号就填 `0..7`，填错会一直报 `offline`。
+**处理**：`camera_indices` 的**顺序**决定 `CAM1` 到 `CAM10` 的物理编号，
+**取值**直接作为设备索引使用。现场按 1 起编号就填 `1..10`，
+按 0 起编号就填 `0..9`，填错会一直报 `offline`。
 
 ### 6.7 `AttributeError: module 'platform' has no attribute 'python_implementation'`
 
@@ -520,17 +512,17 @@ python -m edge.tests.integration.watch_periodic 9000 0 req
 │  ├─ README.md              本文件
 │  ├─ config/                配置目录
 │  │  ├─ config.ini          运行参数
-│  │  ├─ roi_binding.csv     ROI 对照表（识别台账）
-│  │  ├─ class_item_map.csv  类别组合到物品名的映射
-│  │  └─ README.md           配置件字段说明
+│  │  ├─ geometry.xml        货位ROI与5环圆心
+│  │  ├─ mapping.xml         货位工具号与期望色
+│  │  └─ color_palette.xml   0~5与空位色HSV区间
 │  ├─ interfaces/            接口契约（零实现）
 │  ├─ base/                  通用线程与生命周期基类
 │  ├─ runtime_platform/      平台适配与进程锁（避免与标准库platform同名）
-│  ├─ infra/                 配置管理、日志管理、ROI 对照表装载
+│  ├─ infra/                 配置管理、日志管理、色环配置Provider
 │  ├─ modules/
 │  │  ├─ tcp/                通信：套接字、控制层、重连、心跳、解码
 │  │  ├─ usb/                采集：门面、采集线程、摄像头设备
-│  │  └─ recognition/        识别：门面、识别线程、拼接裁剪、推理引擎
+│  │  └─ recognition/        识别：色环采样、共享匹配、协议四键直出
 │  ├─ control/               控制层：信号分发、应答排空
 │  └─ tests/                 测试与联调工具
 │     └─ integration/        桩上位机、周期帧观察工具、识别应答取证脚本

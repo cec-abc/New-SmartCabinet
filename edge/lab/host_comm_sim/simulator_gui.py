@@ -39,6 +39,12 @@ WINDOW_WIDTH: int = 1280
 WINDOW_HEIGHT: int = 860
 ## @brief 事件轮询间隔毫秒
 TICK_MS: int = 100
+## @brief 自动请求默认周期秒数
+DEFAULT_AUTO_INTERVAL_SEC: float = 4.0
+## @brief 自动请求最小周期秒数，防止误填0导致刷屏
+MIN_AUTO_INTERVAL_SEC: float = 0.2
+## @brief 秒转毫秒系数
+MILLISECONDS_PER_SECOND: int = 1000
 ## @brief 下发方向日志标记
 DIR_TX: str = "下发 TX"
 ## @brief 上报方向日志标记
@@ -61,6 +67,7 @@ class SimulatorApp:
         self._events: Queue[LinkEvent] = Queue()
         self._link = LinkMonitor(self._events)
         self._requestSeq = 0
+        self._autoJob: str | None = None
         self._lastPeriodicFrame: dict[str, object] | None = None
         self._lastAckFrame: dict[str, object] | None = None
         self._buildWindow()
@@ -129,6 +136,16 @@ class SimulatorApp:
         ttk.Entry(bar, textvariable=self._requestVar, width=20).pack(side=tk.LEFT, padx=(4, 10))
         self._sendBtn = ttk.Button(bar, text="发送识别请求", command=self._onSendReq)
         self._sendBtn.pack(side=tk.LEFT)
+        self._autoVar = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            bar, text="周期自动发送", variable=self._autoVar,
+            command=self._onAutoChanged,
+        ).pack(side=tk.LEFT, padx=(16, 4))
+        ttk.Label(bar, text="间隔秒：").pack(side=tk.LEFT)
+        self._autoIntervalVar = tk.StringVar(value=str(DEFAULT_AUTO_INTERVAL_SEC))
+        ttk.Entry(
+            bar, textvariable=self._autoIntervalVar, width=8,
+        ).pack(side=tk.LEFT, padx=(2, 12))
         self._reqStatusVar = tk.StringVar(value="尚未连接边缘机")
         ttk.Label(bar, textvariable=self._reqStatusVar, foreground="#1a7f37").pack(
             side=tk.LEFT, padx=(16, 0),
@@ -271,12 +288,75 @@ class SimulatorApp:
     ## @brief 发送识别请求；请求编号自增，其余全由边缘机决定
     #  @return 无
     def _onSendReq(self) -> None:
+        self._sendRecognizeReq(showWarning=True)
+
+    ## @brief 读取并校验自动发送间隔
+    #  @return 合法秒数；非法值回退默认值并修正输入框
+    def _autoIntervalSec(self) -> float:
+        raw = self._autoIntervalVar.get().strip()
+        try:
+            interval = float(raw)
+        except ValueError:
+            interval = DEFAULT_AUTO_INTERVAL_SEC
+        if not 0 < interval < float("inf") or interval < MIN_AUTO_INTERVAL_SEC:
+            interval = DEFAULT_AUTO_INTERVAL_SEC
+        self._autoIntervalVar.set(f"{interval:g}")
+        return interval
+
+    ## @brief 周期发送开关变化
+    #  @return 无
+    def _onAutoChanged(self) -> None:
+        if self._autoVar.get():
+            self._log(
+                f"已开启周期自动发送，间隔 {self._autoIntervalSec():g} 秒",
+            )
+            self._scheduleAutoSend()
+        else:
+            self._cancelAutoSend()
+            self._log("已关闭周期自动发送")
+
+    ## @brief 取消已排队的自动发送
+    #  @return 无
+    def _cancelAutoSend(self) -> None:
+        if self._autoJob is None:
+            return
+        self._root.after_cancel(self._autoJob)
+        self._autoJob = None
+
+    ## @brief 排下一次自动发送
+    #  @return 无
+    def _scheduleAutoSend(self) -> None:
+        self._cancelAutoSend()
+        if not self._autoVar.get():
+            return
+        delayMs = int(self._autoIntervalSec() * MILLISECONDS_PER_SECOND)
+        self._autoJob = self._root.after(delayMs, self._onAutoSendReq)
+
+    ## @brief 自动发送回调；先发送再排下一次，保证全程只有一个定时器
+    #  @return 无
+    def _onAutoSendReq(self) -> None:
+        self._autoJob = None
+        if not self._autoVar.get():
+            return
+        self._sendRecognizeReq(showWarning=False)
+        self._scheduleAutoSend()
+
+    ## @brief 统一发送识别请求
+    #  @param showWarning 手动发送时弹提示；自动发送只写状态栏
+    #  @return 无
+    def _sendRecognizeReq(self, showWarning: bool) -> None:
         if not self._link.isConnected():
-            messagebox.showwarning("提示", "尚未连接边缘机，无法下发识别请求")
+            if showWarning:
+                messagebox.showwarning("提示", "尚未连接边缘机，无法下发识别请求")
+            else:
+                self._reqStatusVar.set("周期发送等待边缘机连接")
             return
         requestId = self._requestVar.get().strip()
         if not requestId:
-            messagebox.showwarning("提示", "请填写 request_id")
+            if showWarning:
+                messagebox.showwarning("提示", "请填写 request_id")
+            else:
+                self._reqStatusVar.set("周期发送跳过：request_id 为空")
             return
         reqFrame = buildRecognizeReq(requestId)
         if self._link.sendFrame(reqFrame):
@@ -481,6 +561,7 @@ class SimulatorApp:
     ## @brief 关闭窗口时断开链路
     #  @return 无
     def onClose(self) -> None:
+        self._cancelAutoSend()
         self._link.stop()
         self._root.destroy()
 

@@ -357,12 +357,19 @@ class ColorRingEngine(IRecognitionEngine):
             if isTracked:
                 ## 仅重点货位每轮输出5环明细；其它异常由汇总计数与ACK字段体现，避免日志开销
                 self._logRingColors(worker, detected)
+            mappingItem = mapping.byPosition(detected.position)
+            expectedToolId: str = "" if mappingItem is None else mappingItem.toolId
+            toolAbnormal = (
+                not detected.toolId or detected.toolId != expectedToolId
+            )
             if (
                 detected.position in EMPTY_TOOL_HSV_POSITIONS
-                and not detected.toolId
+                and toolAbnormal
             ):
-                ## 目标货位明确有工具；空工具号时补打实际HSV，供现场纠偏
-                self._logEmptyToolHsv(worker, palette, frame, position, detected)
+                ## 目标货位明确有工具；空或错误工具号都补打HSV，供现场纠偏
+                self._logAbnormalToolHsv(
+                    worker, palette, frame, position, detected, expectedToolId,
+                )
             ackItems.append(buildRingAckItem(
                 detected.position, detected.toolId, detected.result,
             ))
@@ -403,16 +410,18 @@ class ColorRingEngine(IRecognitionEngine):
             + f" 判定={detected.result.alertType} 置信度={detected.result.confidence:.2f}",
         )
 
-    ## @brief 目标货位空工具号时输出五环实际HSV与期望HSV范围
+    ## @brief 目标货位空或错误工具号时输出五环实际HSV与期望HSV范围
     #  @param workerId 采集线程编号
     #  @param palette 调色板
     #  @param frame 当前帧上下文
     #  @param position 货位几何
     #  @param detected 单货位识别中间结果
+    #  @param expectedToolId mapping中该货位的期望工具号
     #  @return 无
-    def _logEmptyToolHsv(self, workerId: int, palette: ColorPalette,
-                         frame: FrameContext, position: PositionGeometry,
-                         detected: RingDetection) -> None:
+    def _logAbnormalToolHsv(self, workerId: int, palette: ColorPalette,
+                            frame: FrameContext, position: PositionGeometry,
+                            detected: RingDetection,
+                            expectedToolId: str) -> None:
         details: list[str] = []
         rings = sorted(position.rings, key=lambda ring: ring.index)
         for ringIndex, (ring, actualCode, expectedCode) in enumerate(
@@ -427,7 +436,8 @@ class ColorRingEngine(IRecognitionEngine):
                 f"/HSV={hsv}"
             )
         self._logInfo(
-            f"worker={workerId} 货位 {detected.position} 空工具号HSV诊断 "
+            f"worker={workerId} 货位 {detected.position} 工具号异常HSV诊断 "
+            f"tool_id={detected.toolId or '空'}/期望={expectedToolId or '空'} "
             + " ".join(details)
             + f" 判定={detected.result.alertType} "
             + f"置信度={detected.result.confidence:.2f}",
