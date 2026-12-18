@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import math
+import xml.etree.ElementTree as ET
+from collections import defaultdict
 from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -21,7 +23,7 @@ from edge.modules.recognition.color_ring_decision import (
     buildRingAckItem,
     classifyRingCode,
 )
-from edge.modules.recognition.color_sampling import sampleRingColor
+from edge.modules.recognition.color_sampling import RingColorSample, sampleRingColor
 from edge.modules.recognition.recognition_utils import (
     ALERT_MISPLACED,
     ALERT_MISSING,
@@ -60,6 +62,8 @@ COLOR_PALETTE_FILE_NAME: str = "color_palette.xml"
 RING_GEOMETRY_FILE_NAME: str = "geometry.xml"
 ## @brief 映射配置文件名
 RING_MAPPING_FILE_NAME: str = "mapping.xml"
+## @brief 可选颜色例外配置文件名；不存在时不启用例外
+RING_COLOR_EXCEPTIONS_FILE_NAME: str = "color_ring_exceptions.xml"
 ## @brief 检测项内部扩展字段：实际色环码
 DETECTION_RING_CODES_FIELD: str = "ringCodes"
 ## @brief 检测项内部扩展字段：告警类型
@@ -104,14 +108,43 @@ COLOR_NAMES: tuple[str, ...] = ("红", "橙", "黄绿", "绿", "青绿", "青蓝
 MILLISECONDS_PER_SECOND: int = 1000
 ## @brief 色环序号下界，用于日志
 RING_INDEX_MIN: int = 1
-## @brief 每轮强制打印色环明细的重点货位；生产仅这些货位打印逐环明细
+## @brief 每轮打印期望色/实际色/HSV中值的重点货位；用于现场纠偏采样边界
 TRACKED_COLOR_POSITIONS: frozenset[str] = frozenset({
-    "01-31", "01-03", "01-01", "01-04", "01-05",
+    "01-01", "01-02", "01-03", "01-04", "01-05",
+    "01-06", "01-07", "01-13", "01-18", "01-21", "01-39",
+    "01-11", "01-19", "01-28", "01-35", "01-31",
 })
-## @brief 仅在tool_id为空时输出HSV诊断的货位；用于现场纠偏采样边界
-EMPTY_TOOL_HSV_POSITIONS: frozenset[str] = frozenset({
-    "01-01", "01-02", "01-05", "01-06", "01-07",
-})
+
+
+## @brief 单个货位单个环的颜色例外规则；命中时固定为指定色号
+class RingColorException(NamedTuple):
+    position: str
+    ringIndex: int
+    colorCode: int
+    hMin: int
+    hMax: int
+    sMin: int
+    sMax: int
+    vMin: int
+    vMax: int
+
+    ## @brief 判断HSV中值是否命中该例外规则
+    #  @param hsv HSV中值
+    #  @return 命中返回True
+    def matches(self, hsv: tuple[int, int, int]) -> bool:
+        h, s, v = hsv
+        return (
+            self.hMin <= h <= self.hMax
+            and self.sMin <= s <= self.sMax
+            and self.vMin <= v <= self.vMax
+        )
+
+    ## @brief 例外规则的紧凑日志文本
+    def text(self) -> str:
+        return (
+            f"H{self.hMin}-{self.hMax} S{self.sMin}-{self.sMax} "
+            f"V{self.vMin}-{self.vMax}"
+        )
 
 
 ## @brief 单帧解码与缩放上下文：集中承载缩放系数、尺寸与可选图像处理库对象
@@ -130,6 +163,12 @@ class FrameContext(NamedTuple):
     numpy: Any
 
 
+## @brief 单环采样证据：环号 + 首次/兜底采样明细
+RingSampleEvidence = tuple[
+    tuple[int, tuple[RingColorSample, ...]],
+    ...,
+]
+
 ## @brief 单货位识别中间结果，供 infer 与四键入口共用
 class RingDetection(NamedTuple):
     ## @brief 货位号
@@ -144,6 +183,8 @@ class RingDetection(NamedTuple):
     expectedCodes: tuple[int, ...]
     ## @brief 缩放后的 ROI 四角点检测框
     box: tuple[float, float, float, float]
+    ## @brief 重点货位的采样证据；普通货位为空元组避免开销
+    sampleEvidence: RingSampleEvidence = ()
 
 
 ## @brief 色环识别引擎；普通构造可 new，不提供单例
@@ -202,6 +243,7 @@ class ColorRingEngine(IRecognitionEngine):
         self._palette: ColorPalette | None = None
         self._geometry: RingGeometry | None = None
         self._mapping: MappingTable | None = None
+        self._colorExceptions: dict[str, tuple[RingColorException, ...]] = {}
         self._loaded: bool = False
         self._imageLibraries: tuple[Any, Any] | None = None
 
@@ -233,13 +275,86 @@ class ColorRingEngine(IRecognitionEngine):
                 ErrorCode.CONFIG, f"色环配置装载失败: {error}",
             ) from error
         self._validateTables(palette, geometry, mapping)
+        exceptions = self._loadColorExceptions(
+            base / RING_COLOR_EXCEPTIONS_FILE_NAME,
+        )
         self._palette = palette
         self._geometry = geometry
         self._mapping = mapping
+        self._colorExceptions = exceptions
         self._loaded = True
         ## 启动期预热图像库，避免10个worker首次识别时并发导入
         self._loadImageLibraries()
         self._logInfo("色环配置装载完成")
+
+    ## @brief 读取可选环级颜色例外配置；文件不存在时返回空表
+    #  @param path 例外配置路径
+    #  @return 以货位为键的例外规则表
+    #  @raises EdgeError 配置格式或范围非法
+    def _loadColorExceptions(
+        self, path: Path,
+    ) -> dict[str, tuple[RingColorException, ...]]:
+        if not path.exists():
+            return {}
+        try:
+            root = ET.parse(path).getroot()
+        except (ET.ParseError, OSError, ValueError) as error:
+            raise EdgeError(
+                ErrorCode.CONFIG, f"颜色例外配置解析失败: {error}",
+            ) from error
+        buckets: dict[str, list[RingColorException]] = defaultdict(list)
+        for node in root.findall("rule"):
+            position = str(node.get("position", "")).strip()
+            if not position:
+                raise EdgeError(ErrorCode.CONFIG, "颜色例外规则缺少 position")
+            ringIndex = self._parseExceptionInt(
+                node.get("ring", ""), "ring", RING_INDEX_MIN, RING_CODE_LENGTH,
+            )
+            colorCode = self._parseExceptionInt(
+                node.get("color", ""), "color", COLOR_ID_MIN, COLOR_ID_MAX,
+            )
+            hMin = self._parseExceptionInt(node.get("hMin", ""), "hMin", 0, 179)
+            hMax = self._parseExceptionInt(node.get("hMax", ""), "hMax", 0, 179)
+            sMin = self._parseExceptionInt(node.get("sMin", ""), "sMin", 0, 255)
+            sMax = self._parseExceptionInt(node.get("sMax", ""), "sMax", 0, 255)
+            vMin = self._parseExceptionInt(node.get("vMin", ""), "vMin", 0, 255)
+            vMax = self._parseExceptionInt(node.get("vMax", ""), "vMax", 0, 255)
+            if hMin > hMax or sMin > sMax or vMin > vMax:
+                raise EdgeError(
+                    ErrorCode.CONFIG,
+                    f"颜色例外规则区间非法: position={position} ring={ringIndex}",
+                )
+            buckets[position].append(RingColorException(
+                position, ringIndex, colorCode,
+                hMin, hMax, sMin, sMax, vMin, vMax,
+            ))
+        result = {
+            position: tuple(rules) for position, rules in buckets.items()
+        }
+        self._logInfo(f"颜色例外配置装载完成: {sum(len(x) for x in result.values())}条")
+        return result
+
+    ## @brief 解析颜色例外规则整数字段
+    #  @param raw 原始文本
+    #  @param name 字段名
+    #  @param lower 下界
+    #  @param upper 上界
+    #  @return 合法整数
+    #  @raises EdgeError 字段非法
+    def _parseExceptionInt(self, raw: str, name: str,
+                           lower: int, upper: int) -> int:
+        try:
+            value = int(str(raw).strip())
+        except (TypeError, ValueError) as error:
+            raise EdgeError(
+                ErrorCode.CONFIG, f"颜色例外规则 {name} 非法: {raw}",
+            ) from error
+        if not lower <= value <= upper:
+            raise EdgeError(
+                ErrorCode.CONFIG,
+                f"颜色例外规则 {name} 越界: {value}，允许 {lower}~{upper}",
+            )
+        return value
 
     ## @brief 三表强一致校验：色表覆盖 0~5 与保留空位色、货位集合双向一致且逐位同色号
     #  @param palette 调色板
@@ -342,41 +457,33 @@ class ColorRingEngine(IRecognitionEngine):
         ackItems: list[AckItem] = []
         normalCount: int = 0
         abnormalCount: int = 0
-        coverage: list[str] = []
         for position in camera.positions:
             ## 未标定骨架货位不参与识别
             if not position.isCalibration:
                 continue
             detected = self._recognizePosition(palette, mapping, frame, position)
-            isTracked = detected.position in TRACKED_COLOR_POSITIONS
             if detected.result.alertType == ALERT_NONE:
                 normalCount += 1
             else:
-                ## 120 货位规模下逐条打印会拖慢识别；仅异常货位输出颜色明细
+                ## 120 货位规模下逐条打印会拖慢识别；仅重点货位输出颜色与HSV明细
                 abnormalCount += 1
-            if isTracked:
-                ## 仅重点货位每轮输出5环明细；其它异常由汇总计数与ACK字段体现，避免日志开销
-                self._logRingColors(worker, detected)
             mappingItem = mapping.byPosition(detected.position)
             expectedToolId: str = "" if mappingItem is None else mappingItem.toolId
             toolAbnormal = (
                 not detected.toolId or detected.toolId != expectedToolId
             )
             if (
-                detected.position in EMPTY_TOOL_HSV_POSITIONS
-                and toolAbnormal
+                detected.position in TRACKED_COLOR_POSITIONS
+                and (toolAbnormal or detected.result.alertType != ALERT_NONE)
             ):
-                ## 目标货位明确有工具；空或错误工具号都补打HSV，供现场纠偏
-                self._logAbnormalToolHsv(
-                    worker, palette, frame, position, detected, expectedToolId,
+                ## 白名单采集已由标定软件承担；生产只在异常轮输出HSV证据
+                self._logRingColors(
+                    worker, palette, frame, position, detected,
+                    expectedToolId, toolAbnormal,
                 )
             ackItems.append(buildRingAckItem(
                 detected.position, detected.toolId, detected.result,
             ))
-            coverage.append(
-                f"{detected.position}:{detected.result.alertType}:"
-                + "/".join(self._colorLabel(code) for code in detected.ringCodes)
-            )
         sampleMs = (monotonic() - sampleStart) * MILLISECONDS_PER_SECOND
         totalMs = (monotonic() - startedAt) * MILLISECONDS_PER_SECOND
         self._logInfo(
@@ -385,44 +492,22 @@ class ColorRingEngine(IRecognitionEngine):
             f"货位={len(ackItems)} 环数={len(ackItems) * RING_CODE_LENGTH} "
             f"正常={normalCount} 异常={abnormalCount}",
         )
-        self._logInfo(
-            f"worker={worker} 本轮采样覆盖: "
-            + " ".join(coverage)
-        )
         return ackItems
 
-    ## @brief 输出单货位五个色环的期望色/实际色，便于现场核对
-    #  @param workerId 采集线程编号
-    #  @param detected 单货位识别中间结果
-    #  @return 无
-    def _logRingColors(self, workerId: int, detected: RingDetection) -> None:
-        parts: list[str] = []
-        for ringIndex, (actualCode, expectedCode) in enumerate(
-            zip(detected.ringCodes, detected.expectedCodes), start=RING_INDEX_MIN,
-        ):
-            parts.append(
-                f"环{ringIndex}:期望{self._colorLabel(expectedCode)}"
-                f"/实际{self._colorLabel(actualCode)}"
-            )
-        self._logInfo(
-            f"worker={workerId} 货位 {detected.position} 色环颜色 "
-            + " ".join(parts)
-            + f" 判定={detected.result.alertType} 置信度={detected.result.confidence:.2f}",
-        )
-
-    ## @brief 目标货位空或错误工具号时输出五环实际HSV与期望HSV范围
+    ## @brief 输出重点货位五个色环的期望色/实际色/HSV中值
     #  @param workerId 采集线程编号
     #  @param palette 调色板
     #  @param frame 当前帧上下文
     #  @param position 货位几何
     #  @param detected 单货位识别中间结果
     #  @param expectedToolId mapping中该货位的期望工具号
+    #  @param toolAbnormal 工具号是否为空或与期望不一致
     #  @return 无
-    def _logAbnormalToolHsv(self, workerId: int, palette: ColorPalette,
-                            frame: FrameContext, position: PositionGeometry,
-                            detected: RingDetection,
-                            expectedToolId: str) -> None:
-        details: list[str] = []
+    def _logRingColors(self, workerId: int, palette: ColorPalette,
+                       frame: FrameContext, position: PositionGeometry,
+                       detected: RingDetection, expectedToolId: str,
+                       toolAbnormal: bool) -> None:
+        parts: list[str] = []
         rings = sorted(position.rings, key=lambda ring: ring.index)
         for ringIndex, (ring, actualCode, expectedCode) in enumerate(
             zip(rings, detected.ringCodes, detected.expectedCodes),
@@ -430,20 +515,46 @@ class ColorRingEngine(IRecognitionEngine):
         ):
             hsv = self._medianHsvAtRing(frame, ring)
             expectedRange = self._expectedHsvRange(palette, expectedCode)
-            details.append(
+            evidence = self._formatSampleEvidence(
+                detected.sampleEvidence, ringIndex,
+            )
+            parts.append(
                 f"环{ringIndex}:期望{self._colorLabel(expectedCode)}"
                 f"{expectedRange}/实际{self._colorLabel(actualCode)}"
-                f"/HSV={hsv}"
+                f"/HSV={hsv}/证据={evidence}"
             )
         self._logInfo(
-            f"worker={workerId} 货位 {detected.position} 工具号异常HSV诊断 "
-            f"tool_id={detected.toolId or '空'}/期望={expectedToolId or '空'} "
-            + " ".join(details)
+            f"worker={workerId} 货位 {detected.position} 色环颜色HSV "
+            f"tool_id={detected.toolId or '空'}/期望={expectedToolId or '空'}"
+            f"/异常={'是' if toolAbnormal else '否'} "
+            + " ".join(parts)
             + f" 判定={detected.result.alertType} "
             + f"置信度={detected.result.confidence:.2f}",
         )
 
-    ## @brief 取单环采样圆的HSV中值；只用于空工具号诊断，不参与判定
+    ## @brief 把单环采样证据格式化成紧凑日志文本
+    #  @param evidence 单货位采样证据
+    #  @param ringIndex 环号，从1开始
+    #  @return 证据文本
+    def _formatSampleEvidence(self, evidence: RingSampleEvidence,
+                              ringIndex: int) -> str:
+        samples = next(
+            (items for index, items in evidence if index == ringIndex), (),
+        )
+        if not samples:
+            return "无"
+        parts: list[str] = []
+        for sampleIndex, sample in enumerate(samples, start=RING_INDEX_MIN):
+            parts.append(
+                f"s{sampleIndex}:{self._colorLabel(sample.code)}"
+                f"/{sample.reason}"
+                f"/a={sample.agreement:.2f}"
+                f"/v={sample.validRatio:.2f}"
+                f"/n={sample.matched}:{sample.total}"
+            )
+        return "|".join(parts)
+
+    ## @brief 取单环采样圆的HSV中值；只用于诊断，不参与判定
     #  @param frame 当前帧上下文
     #  @param ring 色环几何
     #  @return (H,S,V) 中值；无像素时为 None
@@ -584,14 +695,18 @@ class ColorRingEngine(IRecognitionEngine):
                            frame: FrameContext,
                            position: PositionGeometry) -> RingDetection:
         rings = sorted(position.rings, key=lambda ring: ring.index)
-        ringCodes = self._sampleRings(palette, frame, rings)
+        collectEvidence = position.position in TRACKED_COLOR_POSITIONS
+        ringCodes, evidence = self._sampleRings(
+            palette, frame, rings, collectEvidence,
+        )
+        ringCodes = self._applyColorExceptions(frame, position, rings, ringCodes)
         item = mapping.byPosition(position.position)
         box = self._boxOfPosition(position, frame)
         if item is None:
             return RingDetection(
                 position.position, "",
                 ClassifyResult(ALERT_MISSING, CONFIDENCE_MIN),
-                ringCodes, (), box,
+                ringCodes, (), box, evidence,
             )
         ## 期望色号以 mapping.colorCodes 为准（上位机下发业务权威）；两源不一致时记日志提示
         geometryCodes: tuple[int, ...] = tuple(
@@ -625,31 +740,73 @@ class ColorRingEngine(IRecognitionEngine):
                 )
         return RingDetection(
             position.position, toolId, result,
-            ringCodes, item.colorCodes, box,
+            ringCodes, item.colorCodes, box, evidence,
         )
+
+    ## @brief 对指定货位指定环应用HSV颜色例外；只改环色码，不直接改tool_id
+    #  @param frame 帧上下文
+    #  @param position 货位几何
+    #  @param rings 已按index排序的色环几何
+    #  @param ringCodes 原始色环码
+    #  @return 应用例外后的色环码
+    def _applyColorExceptions(self, frame: FrameContext,
+                              position: PositionGeometry,
+                              rings: tuple[RingSpec, ...] | list[RingSpec],
+                              ringCodes: RingRead) -> RingRead:
+        rules = self._colorExceptions.get(position.position, ())
+        if not rules:
+            return ringCodes
+        result = list(ringCodes)
+        for codeIndex, (ring, originalCode) in enumerate(zip(rings, result)):
+            for rule in rules:
+                if rule.ringIndex != ring.index or rule.colorCode == originalCode:
+                    continue
+                hsv = self._medianHsvAtRing(frame, ring)
+                if hsv is None or not rule.matches(hsv):
+                    continue
+                result[codeIndex] = rule.colorCode
+                self._logInfo(
+                    f"货位 {position.position} 颜色例外命中 "
+                    f"环{rule.ringIndex}:原={self._colorLabel(originalCode)}"
+                    f"/固定={self._colorLabel(rule.colorCode)}"
+                    f"/HSV={hsv}/规则={rule.text()}"
+                )
+                break
+        return tuple(result[:RING_CODE_LENGTH])
 
     ## @brief 采样单货位的五个色环；按 index 1~5 顺序
     #  @param palette 调色板
     #  @param frame 帧上下文
-    #  @param position 货位几何
-    #  @return 五个色号读数
+    #  @param rings 色环几何
+    #  @param collectEvidence 是否收集采样证据；仅重点货位为真
+    #  @return (五个色号读数, 采样证据)
     def _sampleRings(self, palette: ColorPalette, frame: FrameContext,
-                     rings: tuple[RingSpec, ...] | list[RingSpec]) -> RingRead:
-        codes: list[int | None] = [
-            self._sampleOneRing(palette, frame, ring) for ring in rings
-        ]
+                     rings: tuple[RingSpec, ...] | list[RingSpec],
+                     collectEvidence: bool = False
+                     ) -> tuple[RingRead, RingSampleEvidence]:
+        codes: list[int | None] = []
+        evidence: list[tuple[int, tuple[RingColorSample, ...]]] = []
+        for ring in rings:
+            code, samples = self._sampleOneRing(
+                palette, frame, ring, collectEvidence,
+            )
+            codes.append(code)
+            if collectEvidence:
+                evidence.append((ring.index, samples))
         while len(codes) < RING_CODE_LENGTH:
             codes.append(DEFAULT_EMPTY_COLOR_ID)
-        return tuple(codes[:RING_CODE_LENGTH])
+        return tuple(codes[:RING_CODE_LENGTH]), tuple(evidence)
 
     ## @brief 单个色环的共享口径采样：内圈圆盘等权投票，首次不可信时按兜底半径重采
     #  @param palette 调色板
     #  @param frame 帧上下文
     #  @param ring 色环几何（单路原图坐标）
-    #  @return 票选色号；无匹配色号 / 一致性不足归一为 DEFAULT_EMPTY_COLOR_ID，
-    #          两次采样均无像素 / 越界时返回 None
+    #  @param collectEvidence 是否返回采样证据
+    #  @return (票选色号, 采样证据)；票选色号语义保持不变
     def _sampleOneRing(self, palette: ColorPalette, frame: FrameContext,
-                       ring: RingSpec) -> int | None:
+                       ring: RingSpec,
+                       collectEvidence: bool = False
+                       ) -> tuple[int | None, tuple[RingColorSample, ...]]:
         cx = self._finiteNumber(ring.cx * frame.scaleX, "缩放圆心 x")
         cy = self._finiteNumber(ring.cy * frame.scaleY, "缩放圆心 y")
         minScale = min(frame.scaleX, frame.scaleY)
@@ -675,14 +832,17 @@ class ColorRingEngine(IRecognitionEngine):
                     cv2, _numpy = self._loadImageLibraries()
                     sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
                     if not math.isfinite(sharpness) or sharpness < self._minSharpness:
-                        return DEFAULT_EMPTY_COLOR_ID
+                        lowSharp = RingColorSample(
+                            DEFAULT_EMPTY_COLOR_ID, 0.0, 0.0, 0, 0, "low_sharpness",
+                        )
+                        return DEFAULT_EMPTY_COLOR_ID, (lowSharp,) if collectEvidence else ()
         first = sampleRingColor(
             frame.hsv, cx, cy, baseRadius, palette.colors,
             self._ringCoreRatio, self._confidenceMin, self._validRatioMin,
             self._matchPolicy,
         )
         if first.code is not None:
-            return first.code
+            return first.code, (first,) if collectEvidence else ()
         fallbackRadius = self._finiteNumber(
             self._fallbackRadius * minScale, "缩放兜底采样半径",
         )
@@ -691,9 +851,13 @@ class ColorRingEngine(IRecognitionEngine):
             self._ringCoreRatio, self._confidenceMin, self._validRatioMin,
             self._matchPolicy,
         )
+        evidence = (first, second) if collectEvidence else ()
         if first.total == 0 and second.total == 0:
-            return None
-        return second.code if second.code is not None else DEFAULT_EMPTY_COLOR_ID
+            return None, evidence
+        return (
+            second.code if second.code is not None else DEFAULT_EMPTY_COLOR_ID,
+            evidence,
+        )
 
     ## @brief 取缩放后的 ROI 四角点作为检测框，恒等包含于 ROI
     #  @param position 货位几何

@@ -32,8 +32,8 @@ MAX_COLOR_ID: int = 5
 RESERVED_COLOR_ID: int = 10
 ## @brief 红色色号：打印红纸实拍色相偏粉(H≈176)，需支持色相环另一端的第二段
 RED_COLOR_ID: int = 0
-## @brief 红色环形第二段的色相下界（与洋红上限168衔接）
-RED_RING_SECOND_MIN: int = 169
+## @brief 红色环形第二段的色相下界（覆盖现场H≈165~179红色样本）
+RED_RING_SECOND_MIN: int = 165
 
 
 ## @brief 单个可识别颜色：色号、名称、HSV 判定区间与打印用 RGB
