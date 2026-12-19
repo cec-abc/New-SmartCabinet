@@ -25,6 +25,8 @@ DISPLAY_YELLOW_GREEN_H_MAX: int = 49
 DISPLAY_GREEN_H_MIN: int = 50
 ## @brief 小样本阈值：像素数不超过该值时用标量路径，避免numpy批量掩码的固定开销
 SCALAR_SAMPLE_PIXEL_MAX: int = 32
+## @brief 矩形兜底采样窗口边长（奇数）
+RECT_FALLBACK_SIZE: int = 5
 
 
 class ColorEntryLike(Protocol):
@@ -193,6 +195,57 @@ def sampleRingColor(
             int(code): int(count)
             for code, count in zip(matchedCodes, matchedCounts)
         }
+    matched = int(sum(counts.values()))
+    if matched == 0:
+        return RingColorSample(None, 0.0, 0.0, 0, total, "no_color_match")
+    validRatio = matched / total
+    if validRatio < validRatioMin:
+        return RingColorSample(None, 0.0, validRatio, matched, total, "low_valid_ratio")
+    winner = max(counts, key=lambda code: (counts[code], -code))
+    agreement = counts[winner] / matched
+    if agreement < confidenceMin:
+        return RingColorSample(None, agreement, validRatio, matched, total, "low_agreement")
+    return RingColorSample(winner, agreement, validRatio, matched, total, "ok")
+
+
+## @brief 单环矩形窗口兜底采样与等权投票；用于圆形小样本失败后的二次证据
+#  @param hsvFrame 原图HSV三通道数组
+#  @param cx 圆心X
+#  @param cy 圆心Y
+#  @param entries 颜色条目序列或字典
+#  @param confidenceMin 一致率下限
+#  @param validRatioMin 有效像素占比下限
+#  @param policy 色号匹配策略
+#  @return 采样证据；矩形窗口超出画面时按实际可见像素统计
+def sampleRectColor(
+    hsvFrame: np.ndarray, cx: float, cy: float,
+    entries: Sequence[ColorEntryLike] | dict[int, ColorEntryLike],
+    confidenceMin: float, validRatioMin: float,
+    policy: str = "display_stable",
+    size: int = RECT_FALLBACK_SIZE,
+) -> RingColorSample:
+    height, width = int(hsvFrame.shape[0]), int(hsvFrame.shape[1])
+    half: int = max(0, (int(size) - 1) // 2)
+    xCenter = int(round(cx))
+    yCenter = int(round(cy))
+    left = max(0, xCenter - half)
+    top = max(0, yCenter - half)
+    right = min(width - 1, xCenter + half)
+    bottom = min(height - 1, yCenter + half)
+    if left > right or top > bottom:
+        return RingColorSample(None, 0.0, 0.0, 0, 0, "out_of_frame")
+    pixels = hsvFrame[top:bottom + 1, left:right + 1]
+    total = int(pixels.shape[0] * pixels.shape[1])
+    if total == 0:
+        return RingColorSample(None, 0.0, 0.0, 0, 0, "no_pixels")
+    counts: dict[int, int] = {}
+    for pixel in pixels.reshape(-1, 3):
+        sample = (int(pixel[HUE_INDEX]), int(pixel[SATURATION_INDEX]),
+                  int(pixel[VALUE_INDEX]))
+        for entryCode, entry in _normalizedColorEntries(entries):
+            if hsvMatchesEntry(sample, entry, policy):
+                counts[entryCode] = counts.get(entryCode, 0) + 1
+                break
     matched = int(sum(counts.values()))
     if matched == 0:
         return RingColorSample(None, 0.0, 0.0, 0, total, "no_color_match")

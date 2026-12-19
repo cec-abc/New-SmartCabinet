@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from edge.exceptions import EdgeError, ErrorCode
+from edge.infra.color_code_constants import WILDCARD_CODE
 
 ## @file edge/infra/ring_geometry_loader.py
 ## @brief 环几何装载：XML 读成冻结相机/货位/色环几何，单路原图像素坐标，配置类问题一律当场判错
@@ -349,8 +350,13 @@ class RingGeometryLoader:
         cy = parseAttrFloat(element, "cy", MIN_RING_VALUE, context)
         radius = parseAttrFloat(element, "radius", MIN_RING_VALUE, context)
         colorIndex = parseAttrInt(
-            element, COLOR_INDEX_ATTR, MIN_COLOR_INDEX, MAX_COLOR_INDEX, context,
+            element, COLOR_INDEX_ATTR, MIN_COLOR_INDEX, WILDCARD_CODE, context,
         )
+        if colorIndex != WILDCARD_CODE and colorIndex > MAX_COLOR_INDEX:
+            raise EdgeError(
+                ErrorCode.CONFIG,
+                f"geometry色号越界: {colorIndex} ({context})",
+            )
         return RingSpec(
             index=index, cx=cx, cy=cy, radius=radius, colorIndex=colorIndex,
         )

@@ -32,6 +32,14 @@ from edge.control.edge_control import (
 )
 from edge.control.edge_dispatch_thread import EdgeDispatchThread
 from edge.exceptions import EdgeError, ErrorCode
+from edge.infra.camera_identity import (
+    CAMERA_IDENTITY_KEY_PREFIX,
+    CAMERA_IDENTITY_PROBE_MAX_KEY,
+    bindingAddresses,
+    bindingSummary,
+    readCameraIdentities,
+    resolveCameraBindings,
+)
 from edge.infra.color_ring_config_provider import (
     loadColorRingRuntimeConfig,
 )
@@ -713,10 +721,6 @@ def buildAsyncHandlers(trigger: CaptureTrigger,
     }
 
 
-## @brief 请求开始时把已离线worker登记为失败，避免聚合等满兜底超时
-#  @param control 控制层门面
-#  @param parts 装配参数
-#  @return 无
 ## @brief 计算当前在线worker编号；从未打开成功或明确通信失败都按离线处理
 #  @param parts 装配参数
 #  @return 在线worker编号列表
@@ -737,6 +741,10 @@ def onlineWorkerIds(parts: AssemblyParts) -> list[int]:
     return result
 
 
+## @brief 请求开始时把已离线worker登记为失败，避免聚合等满兜底超时
+#  @param control 控制层门面
+#  @param parts 装配参数
+#  @return 无
 def bindFastOfflineFailure(control: EdgeControl, parts: AssemblyParts) -> None:
     original = parts.asyncHandlers.get(RECOGNIZE_REQ_TYPE)
     if original is None:
@@ -885,7 +893,7 @@ def defaultStamp() -> str:
 #  @param frameHeight 请求的采集高度；0 表示用相机驱动默认档
 #  @param frameFourcc 请求的视频编码（MJPG/YUY2）；空串表示用驱动默认档
 #  @return 设备列表
-def buildCameraDevices(cameraIndices: list[int],
+def buildCameraDevices(cameraAddresses: Sequence[str],
                        logger: ILogger | None = None,
                        frameWidth: int = 0,
                        frameHeight: int = 0,
@@ -895,14 +903,14 @@ def buildCameraDevices(cameraIndices: list[int],
     profiles: Sequence[tuple[int, int, str]] = (
         frameProfiles
         if frameProfiles is not None
-        else [(frameWidth, frameHeight, frameFourcc) for _ in cameraIndices]
+        else [(frameWidth, frameHeight, frameFourcc) for _ in cameraAddresses]
     )
     devices: list[ICameraDevice] = []
-    for index, (profileWidth, profileHeight, profileFourcc) in zip(
-        cameraIndices, profiles
+    for address, (profileWidth, profileHeight, profileFourcc) in zip(
+        cameraAddresses, profiles
     ):
         devices.append(CameraFactory.createDevice(
-            str(index), None,
+            str(address), None,
             logger=logger,
             frameSource=FRAME_SOURCE_CAMERA,
             frameWidth=profileWidth,
@@ -1409,8 +1417,25 @@ def buildRecognitionInputs(config: IConfig, layout: CaptureLayout,
             )
         ),
     )
+    identityConfig: dict[str, object] = {}
+    for cameraIndex in range(1, len(layout.cameraIndices) + 1):
+        key = f"{CAMERA_IDENTITY_KEY_PREFIX}{cameraIndex}"
+        identityConfig[key] = str(config.get("usb", key, default="")).strip()
+    probeMaxRaw = config.get("usb", CAMERA_IDENTITY_PROBE_MAX_KEY, default="")
+    if str(probeMaxRaw).strip():
+        identityConfig[CAMERA_IDENTITY_PROBE_MAX_KEY] = probeMaxRaw
+    identities = readCameraIdentities(identityConfig, len(layout.cameraIndices))
+    imageLibrary = loadImageLibrary()
+    bindings = resolveCameraBindings(
+        layout.cameraIndices, identities, imageLibrary, identityConfig,
+    )
+    cameraAddresses = bindingAddresses(bindings)
+    infra.logManager.info(
+        MODULE_NAME,
+        "摄像头稳定绑定: " + bindingSummary(bindings),
+    )
     cameraDevices = buildCameraDevices(
-        layout.cameraIndices, infra.logManager,
+        cameraAddresses, infra.logManager,
         frameWidth=frameWidth, frameHeight=frameHeight,
         frameProfiles=frameProfiles,
     )

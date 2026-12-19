@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING, NamedTuple, cast
 
+from edge.infra.color_code_constants import WILDCARD_CODE
 from edge.modules.recognition.recognition_utils import (
     ALERT_LOW_CONFIDENCE,
     ALERT_MISPLACED,
@@ -67,10 +68,11 @@ def _isColorId(colorId: int) -> bool:
 #  @param confidenceMin 判定位信度下限；仅校验有限值，不把有效错码降级为低置信
 #  @return 判定结果
 #  @note 真值表：
-#        1) 实际全为 emptyColorId → ALERT_MISSING；
-#        2) 五位逐位相等 → ALERT_NONE，置信度 1.0；
-#        3) 五位均为 0~9 且有差异 → ALERT_MISPLACED，置信度等于匹配位数/5，可为 0；
-#        4) 含 None、长度非法或越界色号（边界色）→ ALERT_LOW_CONFIDENCE。
+#        1) 期望位为255时不参与判断；有效位至少保留一个；
+#        2) 有效位实际全为 emptyColorId → ALERT_MISSING；
+#        3) 有效位逐位相等 → ALERT_NONE，置信度 1.0；
+#        4) 有效位均有色号且有差异 → ALERT_MISPLACED，置信度=匹配有效位数/有效位数；
+#        5) 有效位含 None、长度非法或越界色号 → ALERT_LOW_CONFIDENCE。
 def classifyRingCode(actual: RingRead, expected: tuple[int, ...],
                      emptyColorId: int = DEFAULT_EMPTY_COLOR_ID,
                      confidenceMin: float = DEFAULT_CONFIDENCE_MIN) -> ClassifyResult:
@@ -78,24 +80,32 @@ def classifyRingCode(actual: RingRead, expected: tuple[int, ...],
         return ClassifyResult(ALERT_LOW_CONFIDENCE, CONFIDENCE_MIN)
     if len(actual) != RING_CODE_LENGTH or len(expected) != RING_CODE_LENGTH:
         return ClassifyResult(ALERT_LOW_CONFIDENCE, CONFIDENCE_MIN)
-    if all(colorId == emptyColorId for colorId in actual):
-        return ClassifyResult(ALERT_MISSING, CONFIDENCE_MIN)
-    if any(colorId is None for colorId in actual):
-        return ClassifyResult(ALERT_LOW_CONFIDENCE, CONFIDENCE_MIN)
     actualCodes = cast(tuple[int, ...], actual)
     expectedCodes = tuple(expected)
-    if any(not _isColorId(colorId) for colorId in actualCodes):
+    effectiveIndexes = [
+        index for index, expectedCode in enumerate(expectedCodes)
+        if expectedCode != WILDCARD_CODE
+    ]
+    if not effectiveIndexes:
         return ClassifyResult(ALERT_LOW_CONFIDENCE, CONFIDENCE_MIN)
-    if any(not _isColorId(colorId) for colorId in expectedCodes):
+    effectiveActual = [actualCodes[index] for index in effectiveIndexes]
+    if all(colorId == emptyColorId for colorId in effectiveActual):
+        return ClassifyResult(ALERT_MISSING, CONFIDENCE_MIN)
+    if any(colorId is None for colorId in effectiveActual):
+        return ClassifyResult(ALERT_LOW_CONFIDENCE, CONFIDENCE_MIN)
+    if any(not _isColorId(int(colorId)) for colorId in effectiveActual):
+        return ClassifyResult(ALERT_LOW_CONFIDENCE, CONFIDENCE_MIN)
+    effectiveExpected = [expectedCodes[index] for index in effectiveIndexes]
+    if any(not _isColorId(int(colorId)) for colorId in effectiveExpected):
         return ClassifyResult(ALERT_LOW_CONFIDENCE, CONFIDENCE_MIN)
     matchCount = sum(
-        1 for actualCode, expectedCode in zip(actualCodes, expectedCodes)
+        1 for actualCode, expectedCode in zip(effectiveActual, effectiveExpected)
         if actualCode == expectedCode
     )
-    confidence = matchCount / RING_CODE_LENGTH
+    confidence = matchCount / len(effectiveIndexes)
     if not math.isfinite(confidence):
         return ClassifyResult(ALERT_LOW_CONFIDENCE, CONFIDENCE_MIN)
-    if matchCount == RING_CODE_LENGTH:
+    if matchCount == len(effectiveIndexes):
         return ClassifyResult(ALERT_NONE, CONFIDENCE_MAX)
     return ClassifyResult(ALERT_MISPLACED, confidence)
 

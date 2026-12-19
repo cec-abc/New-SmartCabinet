@@ -5,15 +5,17 @@ import configparser
 import math
 import os
 import re
+import shutil
 import subprocess
 import tkinter as tk
 import tkinter.messagebox as messagebox
 import tkinter.ttk as ttk
 import xml.etree.ElementTree as ET
-from collections import deque
+from collections import defaultdict, deque
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 import cv2  # type: ignore
@@ -21,11 +23,20 @@ import numpy as np
 from PIL import Image, ImageTk  # type: ignore
 
 from edge.exceptions import EdgeError, ErrorCode
+from edge.infra.camera_identity import (
+    CAMERA_IDENTITY_KEY_PREFIX,
+    CAMERA_IDENTITY_PROBE_MAX_KEY,
+    CameraBinding,
+    readCameraIdentities,
+    resolveCameraBindings,
+)
+from edge.infra.color_code_constants import WILDCARD_CODE, WILDCARD_LABEL
 from edge.infra.color_palette_loader import ColorPaletteLoader
 from edge.infra.mapping_loader import MappingItem, MappingLoader
 from edge.infra.ring_geometry_loader import RingGeometryLoader
 from edge.modules.recognition.color_sampling import (
     RingColorSample,
+    colorOfHsv,
     hsvMatchesEntry,
     sampleRingColor,
 )
@@ -56,6 +67,8 @@ GEOMETRY_PATH: Path = OUTPUT_DIR / "geometry.xml"
 COLOR_PALETTE_PATH: Path = OUTPUT_DIR / "color_palette.xml"
 ## @brief 映射表输入路径（启动时读取 position→toolId）
 MAPPING_PATH: Path = OUTPUT_DIR / "mapping.xml"
+## @brief 颜色例外白名单产物路径（生产引擎可选读取）
+COLOR_EXCEPTIONS_PATH: Path = OUTPUT_DIR / "color_ring_exceptions.xml"
 ## @brief 几何默认基准尺寸（geometry.xml 缺失时的占位图尺寸）
 DEFAULT_REFERENCE_WIDTH: int = 640
 DEFAULT_REFERENCE_HEIGHT: int = 480
@@ -169,7 +182,7 @@ COLOR_CODE_COUNT: int = len(VALID_COLOR_CODES)
 ## @brief 红色色号：打印红纸实拍H≈176偏粉，支持环形第二段[169,179]
 RED_COLOR_CODE: int = 0
 ## @brief 红色环形第二段色相下界
-RED_RING_SECOND_MIN: int = 169
+RED_RING_SECOND_MIN: int = 165
 ## @brief 黄绿色号：显示判定边界按实拍调整到 H<=49
 YELLOW_GREEN_COLOR_CODE: int = 2
 ## @brief 绿色色号：显示判定边界按实拍调整到 H>=50，避免绿色边缘跳黄绿
@@ -240,7 +253,6 @@ ADVANCED_HIDE_TEXT: str = "收起维护参数 ▾"
 ## @brief 镜头配置折叠按钮文案（默认折叠，点开才看到4K档位/焦点/变焦）
 LENS_SHOW_TEXT: str = "镜头配置（4K/焦点/变焦） ▸"
 LENS_HIDE_TEXT: str = "收起镜头配置 ▾"
-## @brief 未分配摄像头的货位分组名
 ## @brief 货位清单列名
 POSITION_COLUMNS: tuple[str, ...] = ("货位号", "工具编号", "是否已标定", "预制颜色")
 ## @brief 货位清单列宽
@@ -333,6 +345,65 @@ ACTUAL_FALLBACK_RADIUS: int = 4
 ACTUAL_CONFIRM_FRAMES: int = 5
 ## @brief 实际色号缓存帧数，保留历史窗口供连续确认判定使用
 ACTUAL_COLOR_CACHE_FRAMES: int = 9
+## @brief 点圆心后的局部微调搜索半径
+CENTER_REFINE_SEARCH_RADIUS: int = 2
+## @brief 圆心微调评分窗口边长，5×5共25像素
+CENTER_REFINE_WINDOW_SIZE: int = 5
+## @brief 圆心微调最小增益；不超过该增益时不移动，避免噪声拖动圆心
+CENTER_REFINE_MIN_GAIN: int = 2
+## @brief 白名单采集目标时长秒数
+WHITELIST_CAPTURE_SEC: float = 5.0
+## @brief 界面可设置的白名单采集时长范围
+WHITELIST_CAPTURE_SEC_MIN: int = 5
+WHITELIST_CAPTURE_SEC_MAX: int = 300
+## @brief 按采集时长估算最大帧数时使用的帧率上限
+WHITELIST_MAX_FPS: int = 60
+## @brief 白名单最少采集帧数；未达到则不生成规则
+WHITELIST_MIN_FRAMES: int = 30
+## @brief 默认最大帧数；界面设置时长后按60fps上限动态计算
+WHITELIST_MAX_FRAMES: int = 300
+## @brief 白名单采集分片调度间隔；让Tk主线程持续处理界面事件
+WHITELIST_CAPTURE_SLICE_MS: int = 1
+## @brief 生成规则所需的最少抖动样本数；允许单帧候选以便迭代到全帧通过
+WHITELIST_MIN_MISMATCH_SAMPLES: int = 1
+## @brief 单环最多生成的白名单规则数，防止碎片规则过多
+WHITELIST_MAX_RULES_PER_RING: int = 3
+## @brief 明显过曝白底阈值：高V低S样本不进入白名单
+WHITELIST_OVEREXPOSED_V_MIN: int = 245
+## @brief 明显过曝白底阈值：S低于该值视为白底/反光
+WHITELIST_OVEREXPOSED_S_MAX: int = 45
+## @brief 明显欠曝阈值：V低于该值不进入白名单
+WHITELIST_UNDEREXPOSED_V_MAX: int = 30
+## @brief 白名单H边界外扩量
+WHITELIST_H_MARGIN: int = 2
+## @brief 白名单S边界外扩量
+WHITELIST_S_MARGIN: int = 5
+## @brief 白名单V边界外扩量
+WHITELIST_V_MARGIN: int = 5
+## @brief 单帧候选的H边界外扩量
+WHITELIST_TIGHT_H_MARGIN: int = 1
+## @brief 单帧候选的S边界外扩量
+WHITELIST_TIGHT_S_MARGIN: int = 2
+## @brief 单帧候选的V边界外扩量
+WHITELIST_TIGHT_V_MARGIN: int = 2
+## @brief 少量帧候选的H边界外扩量
+WHITELIST_MEDIUM_H_MARGIN: int = 1
+## @brief 少量帧候选的S边界外扩量
+WHITELIST_MEDIUM_S_MARGIN: int = 3
+## @brief 少量帧候选的V边界外扩量
+WHITELIST_MEDIUM_V_MARGIN: int = 3
+## @brief 白名单H最大允许宽度，超限说明采样噪声过大
+WHITELIST_H_MAX_SPAN: int = 12
+## @brief 白名单S最大允许宽度
+WHITELIST_S_MAX_SPAN: int = 40
+## @brief 白名单V最大允许宽度
+WHITELIST_V_MAX_SPAN: int = 50
+## @brief 红色环形分段阈值，低于该值为H低端，高于该值为H高端
+WHITELIST_RED_WRAP_SPLIT: int = 90
+## @brief 白名单XML根节点名
+XML_EXCEPTIONS_ROOT: str = "colorRingExceptions"
+## @brief 白名单XML规则节点名
+XML_EXCEPTION_RULE_NODE: str = "rule"
 ## @brief XML 编码
 XML_ENCODING: str = "UTF-8"
 ## @brief XML 缩进
@@ -416,7 +487,7 @@ COLOR_FIELD_LABELS: tuple[str, ...] = (
 ## @brief 颜色码 HSV 范围条目
 @dataclass
 class ColorEntry:
-    ## @brief 颜色码（0~10）
+    ## @brief 颜色码（0~5与保留空位色10）
     code: int
     ## @brief H 下限
     hMin: int = NUMERIC_MIN
@@ -832,12 +903,13 @@ def applyFocusZoom(capture: Any, focusPosition: float, zoomPosition: float) -> b
 #  @param frameFourcc 视频编码四字符，空串表示不设置
 #  @return OpenCV 采集句柄
 #  @raises EdgeError 设备打不开时抛出
-def openCamera(deviceIndex: int, frameWidth: int, frameHeight: int,
+def openCamera(deviceIndex: str, frameWidth: int, frameHeight: int,
                frameFourcc: str = FOURCC_DEFAULT) -> Any:
-    capture: Any = cv2.VideoCapture(deviceIndex, resolveCaptureBackend())
+    address: Any = int(deviceIndex) if str(deviceIndex).isdigit() else str(deviceIndex)
+    capture: Any = cv2.VideoCapture(address, resolveCaptureBackend())
     if not capture.isOpened():
         capture.release()
-        raise EdgeError(ErrorCode.CAPTURE, f"相机设备索引 {deviceIndex} 打开失败")
+        raise EdgeError(ErrorCode.CAPTURE, f"相机设备 {deviceIndex} 打开失败")
     applyFrameSettings(capture, frameWidth, frameHeight, frameFourcc)
     return capture
 
@@ -1112,6 +1184,123 @@ def sampleMedianHsv(hsvFrame: np.ndarray, cx: int, cy: int,
     )
 
 
+## @brief 按生产引擎同口径取圆内全像素HSV中值；用于白名单规则生成
+#  @param hsvFrame 当前帧HSV图
+#  @param cx 圆心X
+#  @param cy 圆心Y
+#  @param sampleRadius 配置采样半径
+#  @return HSV中值；圆内无像素时抛CONFIG
+def sampleMedianHsvForWhitelist(
+    hsvFrame: np.ndarray, cx: int, cy: int, sampleRadius: int,
+) -> tuple[int, int, int]:
+    height: int = int(hsvFrame.shape[ARRAY_FIRST_INDEX])
+    width: int = int(hsvFrame.shape[ARRAY_SECOND_INDEX])
+    if cx < NUMERIC_MIN or cx >= width or cy < NUMERIC_MIN or cy >= height:
+        raise EdgeError(ErrorCode.CONFIG, f"采样点越界：({cx}, {cy})")
+    safeRadius: int = parseFiniteInt(
+        str(sampleRadius), RING_SAMPLE_RADIUS, NUMERIC_MIN, RING_PARAM_MAX,
+    )
+    radius: float = float(safeRadius) * ACTUAL_CORE_RATIO
+    left: int = max(NUMERIC_MIN, math.floor(cx - radius))
+    top: int = max(NUMERIC_MIN, math.floor(cy - radius))
+    right: int = min(width - PIXEL_SPAN, math.ceil(cx + radius))
+    bottom: int = min(height - PIXEL_SPAN, math.ceil(cy + radius))
+    if left > right or top > bottom:
+        raise EdgeError(ErrorCode.CONFIG, "白名单采样邻域为空")
+    gridY: np.ndarray
+    gridX: np.ndarray
+    gridY, gridX = np.ogrid[top:bottom + PIXEL_SPAN, left:right + PIXEL_SPAN]
+    mask: np.ndarray = (gridX - cx) ** 2 + (gridY - cy) ** 2 <= radius ** 2
+    pixels: np.ndarray = hsvFrame[top:bottom + PIXEL_SPAN, left:right + PIXEL_SPAN][mask]
+    if int(pixels.size) == NUMERIC_MIN:
+        raise EdgeError(ErrorCode.CONFIG, "白名单采样邻域为空")
+    median: np.ndarray = np.median(pixels, axis=ARRAY_FIRST_INDEX).astype(int)
+    return (
+        int(median[ARRAY_FIRST_INDEX]),
+        int(median[ARRAY_SECOND_INDEX]),
+        int(median[ARRAY_THIRD_INDEX]),
+    )
+
+
+## @brief 统计以某点为中心的矩形窗口内命中期望色的像素数
+#  @param hsvFrame 当前帧HSV图
+#  @param cx 候选圆心X
+#  @param cy 候选圆心Y
+#  @param expectedCode 期望色号
+#  @param entries 当前色表
+#  @return 命中像素数；窗口无效返回0
+def _centerRefineVotes(
+    hsvFrame: np.ndarray, cx: int, cy: int, expectedCode: int,
+    entries: dict[int, ColorEntry],
+) -> int:
+    height: int = int(hsvFrame.shape[ARRAY_FIRST_INDEX])
+    width: int = int(hsvFrame.shape[ARRAY_SECOND_INDEX])
+    half: int = (CENTER_REFINE_WINDOW_SIZE - INDEX_STEP) // CENTER_DIVISOR
+    left: int = max(NUMERIC_MIN, cx - half)
+    top: int = max(NUMERIC_MIN, cy - half)
+    right: int = min(width - PIXEL_SPAN, cx + half)
+    bottom: int = min(height - PIXEL_SPAN, cy + half)
+    if left > right or top > bottom:
+        return NUMERIC_MIN
+    patch: np.ndarray = hsvFrame[
+        top:bottom + PIXEL_SPAN, left:right + PIXEL_SPAN
+    ]
+    votes: int = NUMERIC_MIN
+    for pixel in patch.reshape(RESHAPE_AUTO, HSV_CHANNEL_COUNT):
+        sample: tuple[int, int, int] = (
+            int(pixel[ARRAY_FIRST_INDEX]),
+            int(pixel[ARRAY_SECOND_INDEX]),
+            int(pixel[ARRAY_THIRD_INDEX]),
+        )
+        if colorOfHsv(sample, entries, "display_stable") == expectedCode:
+            votes += INDEX_STEP
+    return votes
+
+
+## @brief 在点选圆心附近搜索期望色命中最多的位置
+#  @param hsvFrame 当前帧HSV图
+#  @param point 用户点选点
+#  @param expectedCode 期望色号
+#  @param entries 当前色表
+#  @param roi 当前ROI；候选点必须仍在ROI内
+#  @return (最终圆心X, 最终圆心Y, 原点得分, 最终得分, 是否移动)
+def refineRingCenter(
+    hsvFrame: np.ndarray, point: tuple[int, int], expectedCode: int,
+    entries: dict[int, ColorEntry], roi: tuple[int, int, int, int],
+) -> tuple[int, int, int, int, bool]:
+    originalX, originalY = point
+    if expectedCode == WILDCARD_CODE:
+        return originalX, originalY, 0, 0, False
+    baseVotes: int = _centerRefineVotes(
+        hsvFrame, originalX, originalY, expectedCode, entries,
+    )
+    bestX: int = originalX
+    bestY: int = originalY
+    bestVotes: int = baseVotes
+    for offsetY in range(-CENTER_REFINE_SEARCH_RADIUS,
+                         CENTER_REFINE_SEARCH_RADIUS + INDEX_STEP):
+        for offsetX in range(-CENTER_REFINE_SEARCH_RADIUS,
+                             CENTER_REFINE_SEARCH_RADIUS + INDEX_STEP):
+            candidateX: int = originalX + offsetX
+            candidateY: int = originalY + offsetY
+            if not pointInsideRoi((candidateX, candidateY), roi):
+                continue
+            candidateVotes: int = _centerRefineVotes(
+                hsvFrame, candidateX, candidateY, expectedCode, entries,
+            )
+            if candidateVotes > bestVotes:
+                bestX = candidateX
+                bestY = candidateY
+                bestVotes = candidateVotes
+    moved: bool = (
+        bestVotes >= baseVotes + CENTER_REFINE_MIN_GAIN
+        and (bestX != originalX or bestY != originalY)
+    )
+    if not moved:
+        return originalX, originalY, baseVotes, baseVotes, False
+    return bestX, bestY, baseVotes, bestVotes, True
+
+
 ## @brief 由 HSV 中值生成颜色码初始范围
 #  @details 白色没有色相：低饱和时 H 是无意义噪声，绝不能用 hMedian±容差限 H，
 #           否则白色只能命中某一小段 H、远景一漂就漏判；白色 H 固定全区间、只看 S/V。
@@ -1151,9 +1340,38 @@ def normalizePosition(rawPosition: str) -> str:
     return normalized
 
 
+## @brief 格式化货位清单的工具编号列；group货位显示组内全部可识别工具
+#  @param item 当前货位映射项
+#  @param mappingGroups group名到组内映射项的索引
+#  @return 工具编号显示文本
+def formatPositionToolIds(
+    item: MappingItem | None,
+    mappingGroups: dict[str, tuple[MappingItem, ...]],
+) -> str:
+    if item is None:
+        return ""
+    if not item.group:
+        return item.toolId
+    toolIds = [groupItem.toolId for groupItem in mappingGroups.get(item.group, ())]
+    if not toolIds:
+        return item.toolId
+    return "/".join(toolIds)
+
+
+## @brief 按色号取安全显示名；255和越界色号不再索引COLOR_NAMES
+#  @param code 色号
+#  @return 显示文本
+def colorNameForCode(code: int) -> str:
+    if code == WILDCARD_CODE:
+        return "任意"
+    if 0 <= code < len(COLOR_NAMES):
+        return COLOR_NAMES[code]
+    return "未识别"
+
+
 ## @brief 将货位预制五位色号格式化为可读的色号加色名文本
 #  @details 色号取自 mapping.xml 的 colorCodes，按环序号拼接
-#  超出 0~5 的色号以问号标注；无数据时返回占位符
+#  255显示“255任意”；其它超出0~5的色号以问号标注；无数据时返回占位符
 #  @param codes 货位预制的五位色号元组，可能为 None
 #  @return 逗号分隔的色号加色名文本，示例：0红色,1橙色,0红色,0红色,0红色
 def formatPresetColorCodes(codes: tuple[int, ...] | None) -> str:
@@ -1161,7 +1379,9 @@ def formatPresetColorCodes(codes: tuple[int, ...] | None) -> str:
         return "—"
     parts: list[str] = []
     for code in codes:
-        if 0 <= code < len(COLOR_NAMES):
+        if code == WILDCARD_CODE:
+            parts.append(WILDCARD_LABEL)
+        elif 0 <= code < len(COLOR_NAMES):
             parts.append(f"{code}{COLOR_NAMES[code]}")
         else:
             parts.append(f"{code}?")
@@ -1408,6 +1628,371 @@ def writeXmlFile(root: ET.Element, path: Path) -> None:
     )
 
 
+## @brief 读取现有颜色例外规则，按(货位,环号)分组
+#  @param path 白名单路径
+#  @return key为(position,ring)的规则属性字典列表
+def loadColorExceptionRules(path: Path) -> dict[tuple[str, int], list[dict[str, str]]]:
+    rules: dict[tuple[str, int], list[dict[str, str]]] = {}
+    if not path.exists():
+        return rules
+    try:
+        root = ET.parse(path).getroot()
+    except (OSError, ET.ParseError):
+        return rules
+    for node in root.findall(XML_EXCEPTION_RULE_NODE):
+        position: str = str(node.get("position", "")).strip()
+        if not position:
+            continue
+        ring: int = parseFiniteInt(
+            node.get("ring", ""), NUMERIC_MIN, RING_INDEX_MIN, RING_COUNT,
+        )
+        attributes: dict[str, str] = {
+            key: str(value) for key, value in node.attrib.items()
+        }
+        rules.setdefault((position, ring), []).append(attributes)
+    return rules
+
+
+## @brief 按生产同口径把HSV命中白名单的环色码固定为规则色号
+#  @param rules 白名单规则表
+#  @param position 货位号
+#  @param ring 环号
+#  @param hsv 当前HSV中值
+#  @param originalCode 原始识别色码
+#  @return 修正后的色码；未命中返回原始色码
+def applyColorExceptionCode(
+    rules: dict[tuple[str, int], list[dict[str, str]]],
+    position: str, ring: int, hsv: tuple[int, int, int],
+    originalCode: int, toolId: str = "", groupMode: bool = False,
+) -> int:
+    if originalCode == WILDCARD_CODE:
+        return originalCode
+    for rule in rules.get((position, ring), []):
+        ruleToolId: str = str(rule.get("toolId", "")).strip()
+        if groupMode:
+            if not ruleToolId or ruleToolId != toolId:
+                continue
+        elif ruleToolId and ruleToolId != toolId:
+            continue
+        try:
+            fixedCode: int = parseFiniteInt(
+                rule.get("color", ""), COLOR_UNRECOGNIZED,
+                COLOR_CODE_MIN, USABLE_COLOR_MAX,
+            )
+            hMin: int = parseFiniteInt(rule.get("hMin", ""), -1, 0, HSV_H_MAX)
+            hMax: int = parseFiniteInt(rule.get("hMax", ""), -1, 0, HSV_H_MAX)
+            sMin: int = parseFiniteInt(rule.get("sMin", ""), -1, 0, HSV_SV_MAX)
+            sMax: int = parseFiniteInt(rule.get("sMax", ""), -1, 0, HSV_SV_MAX)
+            vMin: int = parseFiniteInt(rule.get("vMin", ""), -1, 0, HSV_SV_MAX)
+            vMax: int = parseFiniteInt(rule.get("vMax", ""), -1, 0, HSV_SV_MAX)
+        except EdgeError:
+            continue
+        if (
+            fixedCode != originalCode
+            and hMin <= hsv[ARRAY_FIRST_INDEX] <= hMax
+            and sMin <= hsv[ARRAY_SECOND_INDEX] <= sMax
+            and vMin <= hsv[ARRAY_THIRD_INDEX] <= vMax
+        ):
+            return fixedCode
+    return originalCode
+
+
+## @brief 合并同一(货位,环号)的白名单规则；同色且范围重叠/相邻时合并
+#  @param existing 已有规则列表
+#  @param incoming 本次新增规则列表
+#  @return 合并后的规则列表
+def mergeColorExceptionRules(
+    existing: list[dict[str, str]],
+    incoming: list[dict[str, str]],
+) -> list[dict[str, str]]:
+    merged: list[dict[str, str]] = [dict(rule) for rule in existing]
+    for newRule in incoming:
+        newRange: tuple[int, int, int, int, int, int] | None = _colorExceptionRange(newRule)
+        if newRange is None:
+            merged.append(dict(newRule))
+            continue
+        newCode: int = int(newRule.get("color", "-1"))
+        newToolId: str = str(newRule.get("toolId", "")).strip()
+        combined: bool = False
+        for oldRule in merged:
+            oldRange: tuple[int, int, int, int, int, int] | None = _colorExceptionRange(oldRule)
+            oldToolId: str = str(oldRule.get("toolId", "")).strip()
+            if oldToolId != newToolId:
+                continue
+            if oldRange is None or int(oldRule.get("color", "-1")) != newCode:
+                continue
+            if not _rangesOverlapOrTouch(oldRange, newRange):
+                continue
+            unionRange: tuple[int, int, int, int, int, int] = (
+                min(oldRange[0], newRange[0]),
+                max(oldRange[1], newRange[1]),
+                min(oldRange[2], newRange[2]),
+                max(oldRange[3], newRange[3]),
+                min(oldRange[4], newRange[4]),
+                max(oldRange[5], newRange[5]),
+            )
+            if unionRange[1] - unionRange[0] > WHITELIST_H_MAX_SPAN:
+                continue
+            if unionRange[3] - unionRange[2] > WHITELIST_S_MAX_SPAN:
+                continue
+            if unionRange[5] - unionRange[4] > WHITELIST_V_MAX_SPAN:
+                continue
+            oldRule["hMin"] = str(unionRange[0])
+            oldRule["hMax"] = str(unionRange[1])
+            oldRule["sMin"] = str(unionRange[2])
+            oldRule["sMax"] = str(unionRange[3])
+            oldRule["vMin"] = str(unionRange[4])
+            oldRule["vMax"] = str(unionRange[5])
+            for key in ("source", "observedFrames", "mismatchFrames",
+                        "observedDurationMs", "observedAt"):
+                if key in newRule:
+                    oldRule[key] = newRule[key]
+            combined = True
+            break
+        if not combined:
+            merged.append(dict(newRule))
+    merged.sort(key=lambda rule: (
+        int(rule.get("color", "0")),
+        int(rule.get("hMin", "0")),
+        int(rule.get("sMin", "0")),
+        int(rule.get("vMin", "0")),
+    ))
+    return merged
+
+
+## @brief 读取一条白名单规则的H/S/V范围；解析失败返回None
+def _colorExceptionRange(rule: dict[str, str]) -> tuple[int, int, int, int, int, int] | None:
+    try:
+        return (
+            int(rule["hMin"]), int(rule["hMax"]),
+            int(rule["sMin"]), int(rule["sMax"]),
+            int(rule["vMin"]), int(rule["vMax"]),
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+## @brief 判断两条H/S/V范围是否重叠或相邻
+def _rangesOverlapOrTouch(
+    left: tuple[int, int, int, int, int, int],
+    right: tuple[int, int, int, int, int, int],
+) -> bool:
+    return all(
+        max(left[index], right[index]) <= min(left[index + 1], right[index + 1]) + 1
+        for index in (0, 2, 4)
+    )
+
+
+## @brief 按指定HSV通道把样本切成连续小组，避免合成过宽区间
+#  @param groups 已分组样本
+#  @param channelIndex HSV通道下标
+#  @param rawMaxSpan 单组允许的最大跨度
+#  @return 切分后的样本组
+def _splitWhitelistSamplesByChannel(
+    groups: list[list[tuple[int, int, int]]], channelIndex: int,
+    rawMaxSpan: int,
+) -> list[list[tuple[int, int, int]]]:
+    result: list[list[tuple[int, int, int]]] = []
+    for group in groups:
+        if not group:
+            continue
+        ordered: list[tuple[int, int, int]] = sorted(
+            group, key=lambda item: item[channelIndex],
+        )
+        current: list[tuple[int, int, int]] = [ordered[ARRAY_FIRST_INDEX]]
+        for item in ordered[1:]:
+            if item[channelIndex] - current[ARRAY_FIRST_INDEX][channelIndex] <= rawMaxSpan:
+                current.append(item)
+            else:
+                result.append(current)
+                current = [item]
+        result.append(current)
+    return result
+
+
+## @brief 过滤明显不适合写白名单的过曝/欠曝样本
+def _validWhitelistSamples(
+    samples: list[tuple[int, int, int]],
+) -> list[tuple[int, int, int]]:
+    return [
+        item for item in samples
+        if not (
+            item[ARRAY_THIRD_INDEX] >= WHITELIST_OVEREXPOSED_V_MIN
+            and item[ARRAY_SECOND_INDEX] <= WHITELIST_OVEREXPOSED_S_MAX
+        )
+        and item[ARRAY_THIRD_INDEX] > WHITELIST_UNDEREXPOSED_V_MAX
+    ]
+
+
+## @brief 按抖动样本数选择HSV边界外扩量；样本越少范围越窄
+#  @param sampleCount 当前分组的抖动样本数
+#  @return (H外扩, S外扩, V外扩)
+def _whitelistMargins(sampleCount: int) -> tuple[int, int, int]:
+    if sampleCount <= WHITELIST_MIN_MISMATCH_SAMPLES:
+        return (
+            WHITELIST_TIGHT_H_MARGIN,
+            WHITELIST_TIGHT_S_MARGIN,
+            WHITELIST_TIGHT_V_MARGIN,
+        )
+    if sampleCount <= INDEX_STEP * 5:
+        return (
+            WHITELIST_MEDIUM_H_MARGIN,
+            WHITELIST_MEDIUM_S_MARGIN,
+            WHITELIST_MEDIUM_V_MARGIN,
+        )
+    return (WHITELIST_H_MARGIN, WHITELIST_S_MARGIN, WHITELIST_V_MARGIN)
+
+
+def buildColorExceptionRules(
+    position: str, ring: int, color: int,
+    samples: list[tuple[int, int, int]],
+    observedFrames: int = 0, mismatchFrames: int = 0,
+    observedDurationMs: int = 0, observedAt: str = "",
+    toolId: str = "",
+) -> list[dict[str, str]]:
+    if not position or not 0 <= color <= USABLE_COLOR_MAX:
+        raise EdgeError(ErrorCode.CONFIG, "白名单规则货位或色号非法")
+    if not RING_INDEX_MIN <= ring <= RING_COUNT:
+        raise EdgeError(ErrorCode.CONFIG, "白名单规则环号非法")
+    samples = _validWhitelistSamples(samples)
+    if len(samples) < WHITELIST_MIN_MISMATCH_SAMPLES:
+        raise EdgeError(
+            ErrorCode.CONFIG,
+            f"白名单有效抖动样本不足：{len(samples)}帧，"
+            f"至少需要{WHITELIST_MIN_MISMATCH_SAMPLES}帧；过曝/欠曝样本已忽略",
+        )
+    groups: list[list[tuple[int, int, int]]]
+    if color == COLOR_CODE_MIN and any(
+        item[ARRAY_FIRST_INDEX] <= 30 for item in samples
+    ) and any(item[ARRAY_FIRST_INDEX] >= 150 for item in samples):
+        groups = [
+            [item for item in samples if item[ARRAY_FIRST_INDEX] <= WHITELIST_RED_WRAP_SPLIT],
+            [item for item in samples if item[ARRAY_FIRST_INDEX] > WHITELIST_RED_WRAP_SPLIT],
+        ]
+    else:
+        groups = [samples]
+    splitHMargin, splitSMargin, splitVMargin = _whitelistMargins(len(samples))
+    groups = _splitWhitelistSamplesByChannel(
+        groups, ARRAY_FIRST_INDEX, WHITELIST_H_MAX_SPAN - 2 * splitHMargin,
+    )
+    groups = _splitWhitelistSamplesByChannel(
+        groups, ARRAY_SECOND_INDEX, WHITELIST_S_MAX_SPAN - 2 * splitSMargin,
+    )
+    groups = _splitWhitelistSamplesByChannel(
+        groups, ARRAY_THIRD_INDEX, WHITELIST_V_MAX_SPAN - 2 * splitVMargin,
+    )
+    groups = [group for group in groups if len(group) >= WHITELIST_MIN_MISMATCH_SAMPLES]
+    if not groups:
+        raise EdgeError(
+            ErrorCode.CONFIG,
+            f"货位 {position} 第{ring}环抖动样本不足或过于分散，未生成白名单",
+        )
+    if len(groups) > WHITELIST_MAX_RULES_PER_RING:
+        raise EdgeError(
+            ErrorCode.CONFIG,
+            f"货位 {position} 第{ring}环抖动样本分成{len(groups)}组，超过安全上限",
+        )
+    result: list[dict[str, str]] = []
+    for group in groups:
+        if not group:
+            continue
+        hues = [item[ARRAY_FIRST_INDEX] for item in group]
+        sats = [item[ARRAY_SECOND_INDEX] for item in group]
+        vals = [item[ARRAY_THIRD_INDEX] for item in group]
+        hMargin, sMargin, vMargin = _whitelistMargins(len(group))
+        hMin: int = max(NUMERIC_MIN, min(hues) - hMargin)
+        hMax: int = min(HSV_H_MAX, max(hues) + hMargin)
+        sMin: int = max(NUMERIC_MIN, min(sats) - sMargin)
+        sMax: int = min(HSV_SV_MAX, max(sats) + sMargin)
+        vMin: int = max(NUMERIC_MIN, min(vals) - vMargin)
+        vMax: int = min(HSV_SV_MAX, max(vals) + vMargin)
+        if (
+            hMax - hMin > WHITELIST_H_MAX_SPAN
+            or sMax - sMin > WHITELIST_S_MAX_SPAN
+            or vMax - vMin > WHITELIST_V_MAX_SPAN
+        ):
+            raise EdgeError(
+                ErrorCode.CONFIG,
+                f"货位 {position} 第{ring}环采样范围过宽，未生成白名单；请重新标定或改善光照",
+            )
+        rule: dict[str, str] = {
+            "position": position,
+            "ring": str(ring),
+            "color": str(color),
+            "hMin": str(hMin), "hMax": str(hMax),
+            "sMin": str(sMin), "sMax": str(sMax),
+            "vMin": str(vMin), "vMax": str(vMax),
+        }
+        if toolId:
+            rule["toolId"] = toolId
+        if observedFrames:
+            rule["source"] = "calibration"
+            rule["observedFrames"] = str(observedFrames)
+            rule["mismatchFrames"] = str(mismatchFrames)
+            rule["observedDurationMs"] = str(observedDurationMs)
+            rule["observedAt"] = observedAt
+        result.append(rule)
+    return result
+
+
+## @brief 合并规则并写回白名单XML，写入前备份旧文件
+#  @param path 白名单路径
+#  @param rules key为(position,ring)的规则列表
+#  @return 无
+def writeColorExceptionRules(
+    path: Path, rules: dict[tuple[str, int], list[dict[str, str]]],
+) -> None:
+    if path.exists():
+        backupPath: Path = path.with_suffix(path.suffix + ".bak")
+        shutil.copy2(path, backupPath)
+    root: ET.Element = ET.Element(XML_EXCEPTIONS_ROOT, {"version": XML_VERSION})
+    for (position, _ring), group in sorted(rules.items()):
+        for attributes in group:
+            ET.SubElement(root, XML_EXCEPTION_RULE_NODE, attributes)
+    tempPath: Path = path.with_suffix(path.suffix + ".tmp")
+    try:
+        writeXmlFile(root, tempPath)
+        ET.parse(tempPath)
+        os.replace(tempPath, path)
+    finally:
+        if tempPath.exists():
+            tempPath.unlink()
+
+
+## @brief 按一组已采集帧复盘白名单验收结果
+#  @param position 货位号
+#  @param frameSamples 每帧的五环样本，元素为(ring,rawCode,h,s,v)
+#  @param expectedCodes 五环期望色号
+#  @param rules 当前白名单规则表
+#  @return (全环通过帧数, 总帧数, 每环失败帧数)
+def evaluateWhitelistAcceptance(
+    position: str,
+    frameSamples: list[list[tuple[int, int, int, int, int]]],
+    expectedCodes: tuple[int, ...],
+    rules: dict[tuple[str, int], list[dict[str, str]]],
+    toolId: str = "", groupMode: bool = False,
+) -> tuple[int, int, dict[int, int]]:
+    failedByRing: dict[int, int] = defaultdict(int)
+    passedFrames: int = 0
+    for frame in frameSamples:
+        framePassed: bool = True
+        for ring, rawCode, h, s, v in frame:
+            if not RING_INDEX_MIN <= ring <= RING_COUNT:
+                continue
+            if expectedCodes[ring - 1] == WILDCARD_CODE:
+                continue
+            fixedCode: int = applyColorExceptionCode(
+                rules, position, ring, (h, s, v), rawCode,
+                toolId, groupMode,
+            )
+            if fixedCode != expectedCodes[ring - 1]:
+                failedByRing[ring] += 1
+                framePassed = False
+        if framePassed:
+            passedFrames += 1
+    return passedFrames, len(frameSamples), dict(failedByRing)
+
+
 ## @brief 导出前自检：直接在内存用生产 loader 校验，不写临时文件、不依赖磁盘空间
 #  @param geometryRoot geometry.xml 根节点
 #  @param paletteRoot color_palette.xml 根节点
@@ -1416,6 +2001,37 @@ def verifyWithProductionLoaders(geometryRoot: ET.Element,
                                 paletteRoot: ET.Element) -> None:
     RingGeometryLoader().loadRoot(geometryRoot, "geometry.xml")
     ColorPaletteLoader().loadRoot(paletteRoot, "color_palette.xml")
+
+
+@dataclass
+class BatchWhitelistJob:
+    """一键采集白名单的单个货位任务。"""
+    position: str
+    cameraIndex: int
+    group: str
+    toolId: str
+
+
+@dataclass
+class WhitelistCaptureState:
+    """白名单分片采集状态；字段固定，避免字典键拼写错误。"""
+    capture: Any
+    progress: tk.Toplevel
+    progressLabel: tk.Label
+    progressBar: ttk.Progressbar
+    position: str
+    savedRow: CalibrationRow
+    expectedCodes: tuple[int, ...]
+    expectedToolId: str
+    groupMode: bool
+    captureSec: float
+    maxFrames: int
+    mismatchSamplesByRing: dict[int, list[tuple[int, int, int]]]
+    mismatchByRing: dict[int, int]
+    frameSamples: list[list[tuple[int, int, int, int, int]]]
+    startedAt: float
+    frameCount: int = 0
+    batch: bool = False
 
 
 ## @brief e3 标定软件主窗口
@@ -1442,6 +2058,31 @@ class CalibrationApp(tk.Tk):
         self._configPath: Path = configPath
         self._cameraSettings: CameraSettings = readCameraSettings(configPath)
         self._cameraIndices: list[int] = self._cameraSettings.cameraIndices
+        self._cameraBindingWarning: str = ""
+        identityConfig: dict[str, str] = self._readCameraIdentityConfig()
+        self._cameraBindingSignature: str = self._cameraConfigSignature(identityConfig)
+        self._cameraBindingsStrict: bool = False
+        self._cameraBindingTextVar: tk.StringVar = tk.StringVar(
+            value=self._formatCameraBindingText(
+                identityConfig, self._cameraIndices[ARRAY_FIRST_INDEX]
+                if self._cameraIndices else CAMERA_MIN,
+            ),
+        )
+        try:
+            self._cameraBindings = resolveCameraBindings(
+                self._cameraIndices,
+                readCameraIdentities(identityConfig, len(self._cameraIndices)),
+                cv2,
+                identityConfig,
+            )
+            self._cameraBindingsStrict = True
+        except EdgeError as error:
+            ## 标定软件必须先能启动；绑定失效时降级到camera_indices并明确提示。
+            self._cameraBindingWarning = str(error)
+            self._cameraBindings = tuple(
+                CameraBinding(index + CAMERA_MIN, "", str(fallback), "index")
+                for index, fallback in enumerate(self._cameraIndices)
+            )
         self._frameWidth: int = self._cameraSettings.frameWidth
         self._frameHeight: int = self._cameraSettings.frameHeight
         self._cameraProfiles: dict[int, CameraProfile] = dict(
@@ -1455,7 +2096,16 @@ class CalibrationApp(tk.Tk):
             markerMinRadius=MARKER_MIN_RADIUS_DEFAULT,
         )
         self._capture: Any | None = None
+        self._captureByCameraIndex: dict[int, Any] = {}
         self._openCameraIndex: int | None = None
+        self._whitelistCollecting: bool = False
+        self._batchWhitelistActive: bool = False
+        self._batchWhitelistJobs: list[BatchWhitelistJob] = []
+        self._batchWhitelistIndex: int = 0
+        self._batchWhitelistResults: list[str] = []
+        self._batchProgress: tk.Toplevel | None = None
+        self._batchProgressLabel: tk.Label | None = None
+        self._batchProgressBar: ttk.Progressbar | None = None
         self._currentFrame: np.ndarray | None = None
         self._hsvFrame: np.ndarray | None = None
         self._photoImage: ImageTk.PhotoImage | None = None
@@ -1489,6 +2139,8 @@ class CalibrationApp(tk.Tk):
         self._suppressPositionSelection: bool = False
         ## @brief 货位号到 mapping.xml 五位色号元组的映射，是标定色号的唯一来源
         self._mappingColorCodes: dict[str, tuple[int, ...]] = {}
+        self._mappingItemsByPosition: dict[str, MappingItem] = {}
+        self._mappingGroups: dict[str, tuple[MappingItem, ...]] = {}
         ## @brief 实际色号最近9帧缓存，按圆心坐标存，用于消除帧间闪烁；只用于显示
         self._actualColorCodeCache: dict[tuple[int, int], deque[int]] = {}
         ## @brief 每个圆心最近一次确认的稳定色号，用于连续确认期间维持显示
@@ -1498,11 +2150,20 @@ class CalibrationApp(tk.Tk):
             code: ColorEntry(code=code) for code in VALID_COLOR_CODES
         }
         self._loadPresetPalette()
-        self._statusVar: tk.StringVar = tk.StringVar(value="就绪")
+        self._whitelistRules: dict[tuple[str, int], list[dict[str, str]]] = (
+            loadColorExceptionRules(COLOR_EXCEPTIONS_PATH)
+        )
+        self._statusVar: tk.StringVar = tk.StringVar(
+            value=self._cameraBindingWarning or "就绪",
+        )
         self._summaryVar: tk.StringVar = tk.StringVar(value=f"{SUMMARY_PREFIX}：读取中…")
         self._advancedVisible: bool = False
         self._lensVisible: bool = False
         self._positionVar: tk.StringVar = tk.StringVar(value=DEFAULT_POSITION)
+        self._currentToolVar: tk.StringVar = tk.StringVar(value="")
+        self._whitelistDurationVar: tk.StringVar = tk.StringVar(
+            value=str(int(WHITELIST_CAPTURE_SEC)),
+        )
         self._ringRadiusVar: tk.StringVar = tk.StringVar(
             value=str(self._calibrationSettings.ringRadius)
         )
@@ -1652,7 +2313,7 @@ class CalibrationApp(tk.Tk):
         cameraFrame.pack(fill=tk.X)
         self._cameraCombo: ttk.Combobox = ttk.Combobox(
             cameraFrame,
-            values=[str(index) for index in DEFAULT_CAMERA_INDICES],
+            values=[str(index) for index in self._cameraIndices],
             state="readonly",
             width=COMBO_WIDTH,
         )
@@ -1672,6 +2333,13 @@ class CalibrationApp(tk.Tk):
             cameraFrame,
             text=f"配置映射：{self._cameraIndices}；全局回退档：{self._frameWidth}x{self._frameHeight}（0=驱动默认）",
         ).pack(side=tk.LEFT, padx=PADDING)
+        ttk.Label(
+            cameraFrame,
+            textvariable=self._cameraBindingTextVar,
+            wraplength=STATUS_WRAP_LENGTH,
+            anchor=tk.W,
+            foreground=SUMMARY_COLOR,
+        ).pack(fill=tk.X, pady=(PADDING, NUMERIC_MIN))
 
     ## @brief 搭建货位清单区（mapping.xml 驱动，按几何归属镜头分组）
     #  @param parent 父容器
@@ -1831,6 +2499,34 @@ class CalibrationApp(tk.Tk):
         ttk.Button(
             controlFrame, text="更新", command=self._updateCurrentPosition
         ).pack(fill=tk.X, pady=PADDING)
+        whitelistFrame: ttk.Frame = ttk.Frame(controlFrame)
+        whitelistFrame.pack(fill=tk.X, pady=PADDING)
+        ttk.Label(whitelistFrame, text="当前工具：").pack(side=tk.LEFT)
+        self._currentToolCombo = ttk.Combobox(
+            whitelistFrame, textvariable=self._currentToolVar,
+            state="readonly", width=10,
+        )
+        self._currentToolCombo.bind(
+            "<<ComboboxSelected>>", self._onCurrentToolChanged,
+        )
+        self._currentToolCombo.pack(side=tk.LEFT, padx=(NUMERIC_MIN, PADDING))
+        ttk.Label(whitelistFrame, text="秒：").pack(side=tk.LEFT)
+        ttk.Spinbox(
+            whitelistFrame,
+            from_=WHITELIST_CAPTURE_SEC_MIN,
+            to=WHITELIST_CAPTURE_SEC_MAX,
+            increment=INDEX_STEP * 5,
+            textvariable=self._whitelistDurationVar,
+            width=5,
+        ).pack(side=tk.LEFT, padx=(NUMERIC_MIN, PADDING))
+        ttk.Button(
+            whitelistFrame, text="采集白名单",
+            command=self._collectWhitelist, width=12,
+        ).pack(side=tk.LEFT)
+        ttk.Button(
+            whitelistFrame, text="一键采集白名单",
+            command=self._openBatchWhitelistDialog, width=16,
+        ).pack(side=tk.LEFT, padx=(PADDING, NUMERIC_MIN))
 
     ## @brief 搭建色号说明区，色号按 mapping.xml 的 colorCodes 自动带入
     #  @param parent 父容器
@@ -1850,6 +2546,20 @@ class CalibrationApp(tk.Tk):
     def _setStatus(self, message: str) -> None:
         self._statusVar.set(message)
 
+    ## @brief 将Toplevel窗口居中到主窗口；用于进度窗和预览窗
+    #  @param window 待居中的Toplevel
+    #  @param width 默认宽度
+    #  @param height 默认高度
+    #  @return 无
+    def _centerToplevel(self, window: tk.Toplevel, width: int,
+                        height: int) -> None:
+        window.update_idletasks()
+        actualWidth: int = window.winfo_width() or width
+        actualHeight: int = window.winfo_height() or height
+        x: int = self.winfo_x() + max(0, (self.winfo_width() - actualWidth) // 2)
+        y: int = self.winfo_y() + max(0, (self.winfo_height() - actualHeight) // 2)
+        window.geometry(f"+{x}+{y}")
+
     ## @brief 标注编辑门禁：相机未打开时禁止重标、拖拽、清空与写盘
     #  @param action 操作名称，仅用于状态提示
     #  @return 允许编辑返回 True；相机未打开返回 False
@@ -1862,9 +2572,21 @@ class CalibrationApp(tk.Tk):
     ## @brief 释放当前相机句柄；内部切换使用，不写“相机已关闭”状态
     #  @return 无
     def _releaseOpenCamera(self) -> None:
-        if self._capture is None:
-            return
-        self._capture.release()
+        if self._capture is not None:
+            self._capture.release()
+            self._capture = None
+            if self._openCameraIndex is not None:
+                self._captureByCameraIndex.pop(self._openCameraIndex, None)
+        self._openCameraIndex = None
+        self._currentFrame = None
+        self._hsvFrame = None
+        self._exitRoiZoom(redraw=False)
+
+    ## @brief 切换CAM时保留已打开句柄，避免重复release/open
+    #  @return 无
+    def _parkCurrentCamera(self) -> None:
+        if self._capture is not None and self._openCameraIndex is not None:
+            self._captureByCameraIndex[self._openCameraIndex] = self._capture
         self._capture = None
         self._openCameraIndex = None
         self._currentFrame = None
@@ -1882,30 +2604,58 @@ class CalibrationApp(tk.Tk):
             if not switchFromOpen:
                 self._setStatus("相机已打开，请先关闭")
                 return
-            self._releaseOpenCamera()
+            self._parkCurrentCamera()
         if cameraIndex < CAMERA_MIN or cameraIndex > len(self._cameraIndices):
             self._setStatus(
                 f"配置 camera_indices 仅 {len(self._cameraIndices)} 路，无法选择第 {cameraIndex} 路"
             )
             return
-        deviceIndex: int = self._cameraIndices[cameraIndex - CAMERA_MIN]
+        identityConfig: dict[str, str] = self._readCameraIdentityConfig()
+        signature: str = self._cameraConfigSignature(identityConfig)
+        if not self._cameraBindingsStrict or signature != self._cameraBindingSignature:
+            try:
+                self._cameraBindings = resolveCameraBindings(
+                    self._cameraIndices,
+                    readCameraIdentities(identityConfig, len(self._cameraIndices)),
+                    cv2,
+                    identityConfig,
+                )
+                self._cameraBindingSignature = signature
+                self._cameraBindingsStrict = True
+                self._cameraBindingWarning = ""
+            except EdgeError as error:
+                self._cameraBindingsStrict = False
+                self._cameraBindingWarning = str(error)
+                self._setStatus(
+                    f"无法打开 CAM{cameraIndex}：{error}；"
+                    "请检查摄像头是否插在配置的USB位置"
+                )
+                return
+        binding: Any = self._cameraBindings[cameraIndex - CAMERA_MIN]
+        deviceIndex: str = binding.deviceAddr
         profile: CameraProfile = self._cameraProfiles[cameraIndex]
-        try:
-            self._capture = openCamera(
-                deviceIndex, profile.frameWidth, profile.frameHeight,
-                profile.frameFourcc,
-            )
-            applyFocusZoom(
-                self._capture, profile.focusPosition, profile.zoomPosition
-            )
-        except EdgeError as error:
-            self._setStatus(str(error))
-            return
+        cachedCapture: Any | None = self._captureByCameraIndex.get(cameraIndex)
+        if cachedCapture is not None:
+            self._capture = cachedCapture
+        else:
+            try:
+                self._capture = openCamera(
+                    deviceIndex, profile.frameWidth, profile.frameHeight,
+                    profile.frameFourcc,
+                )
+                applyFocusZoom(
+                    self._capture, profile.focusPosition, profile.zoomPosition,
+                )
+                self._captureByCameraIndex[cameraIndex] = self._capture
+            except EdgeError as error:
+                self._setStatus(str(error))
+                return
         self._openCameraIndex = cameraIndex
         self._exitRoiZoom(redraw=False)
         self._syncLensInputs(cameraIndex)
         self._setStatus(
-            f"已打开 CAM{cameraIndex}（设备索引 {deviceIndex}，"
+            f"已打开 CAM{cameraIndex}（设备 {deviceIndex}，"
+            f"身份 {binding.identity or 'index'}，"
             f"档位 {profile.frameWidth}x{profile.frameHeight} {profile.frameFourcc or '默认'}）"
         )
 
@@ -1941,7 +2691,7 @@ class CalibrationApp(tk.Tk):
 
     ## @brief 周期刷新画面
     def _updateFrame(self) -> None:
-        if self._capture is not None:
+        if self._capture is not None and not self._whitelistCollecting:
             try:
                 frame: np.ndarray = readFrame(self._capture)
                 self._currentFrame = frame
@@ -2044,7 +2794,6 @@ class CalibrationApp(tk.Tk):
         self._roiZoomActive = False
         self._roiZoomOrigin = (NUMERIC_MIN, NUMERIC_MIN)
         self._roiZoomScale = DISPLAY_SCALE_MAX
-        self._displayScale = DISPLAY_SCALE_MAX
         self._displaySourceImage = None
         self._canvas.xview_moveto(SCROLL_MIN)
         self._canvas.yview_moveto(SCROLL_MIN)
@@ -2053,6 +2802,8 @@ class CalibrationApp(tk.Tk):
                 self._renderPlaceholderFrame()
             else:
                 self._renderFrameOnCanvas(self._currentFrame)
+            self._canvas.xview_moveto(SCROLL_MIN)
+            self._canvas.yview_moveto(SCROLL_MIN)
             self._setStatus("已返回全图显示")
 
     ## @brief 取当前显示源 PIL 图，供画面重绘复用
@@ -2279,7 +3030,7 @@ class CalibrationApp(tk.Tk):
             self._canvas.create_text(
                 centerX,
                 centerY - OVERLAY_TEXT_OFFSET,
-                text=f"{ring.index}:{ring.colorCode} {COLOR_NAMES[ring.colorCode]}",
+                text=f"{ring.index}:{ring.colorCode} {colorNameForCode(ring.colorCode)}",
                 fill=RING_COLOR,
                 tags=CANVAS_OVERLAY_TAG,
             )
@@ -2303,7 +3054,10 @@ class CalibrationApp(tk.Tk):
             expectedCode: int = ring.colorCode
             expectedFill: str = SWATCH_UNRECOGNIZED_FILL
             expectedLabel: str = "期? 未识别"
-            if COLOR_CODE_MIN <= expectedCode <= USABLE_COLOR_MAX:
+            if expectedCode == WILDCARD_CODE:
+                expectedLabel = f"期{WILDCARD_CODE} 任意"
+            elif COLOR_CODE_MIN <= expectedCode <= USABLE_COLOR_MAX:
+
                 expectedRed, expectedGreen, expectedBlue = COLOR_PRINT_RGB[expectedCode]
                 expectedFill = (
                     f"#{expectedRed:02X}{expectedGreen:02X}{expectedBlue:02X}"
@@ -2397,19 +3151,92 @@ class CalibrationApp(tk.Tk):
         self._enterRoiZoom(self._roi)
         self._setStatus("已框选 ROI，请在放大画面中依次点选 5 个色环圆心")
 
+    ## @brief 根据当前货位刷新“当前工具”下拉框
+    #  @return 无
+    def _refreshCurrentToolCombo(self) -> None:
+        combo: ttk.Combobox | None = self.__dict__.get("_currentToolCombo")
+        if combo is None:
+            return
+        toolVar: tk.StringVar | None = self.__dict__.get("_currentToolVar")
+        if toolVar is None:
+            return
+        try:
+            position: str = normalizePosition(self._positionVar.get())
+        except EdgeError:
+            position = ""
+        item: MappingItem | None = self._mappingItemsByPosition.get(position)
+        if item is None:
+            values: tuple[str, ...] = ()
+        elif item.group:
+            values = tuple(
+                groupItem.toolId for groupItem in self._mappingGroups.get(item.group, ())
+            )
+        else:
+            values = (item.toolId,)
+        combo["values"] = values
+        current: str = toolVar.get()
+        if not values:
+            toolVar.set("")
+        elif current in values:
+            toolVar.set(current)
+        else:
+            toolVar.set(values[ARRAY_FIRST_INDEX])
+
+    ## @brief 当前工具切换：只改期望色标识，不动ROI和圆心坐标
+    #  @param event ComboboxSelected事件，可为空
+    #  @return 无
+    def _onCurrentToolChanged(self, event: tk.Event[ttk.Combobox] | None = None) -> None:
+        try:
+            position: str = normalizePosition(self._positionVar.get())
+        except EdgeError:
+            return
+        item: MappingItem | None = self._currentMappingItem(position)
+        if item is None or len(item.colorCodes) != RING_COUNT:
+            return
+        for index, ring in enumerate(self._rings):
+            if index < RING_COUNT:
+                ring.colorCode = item.colorCodes[index]
+        for entry in self._positionEntries:
+            if entry.position == position:
+                entry.toolId = item.toolId
+                break
+        self._mappingColorCodes[position] = item.colorCodes
+        self._refreshPositionTreeQuietly()
+        self._drawOverlay()
+        self._setStatus(
+            f"货位 {position} 当前工具切换为 {item.toolId}；"
+            f"期望色码已更新为 {formatPresetColorCodes(item.colorCodes)}，"
+            "ROI和圆心坐标保持不变；白名单按当前工具采集，无需重新保存定位"
+        )
+
+    ## @brief 取当前选中的映射项；互换组按当前工具选择
+    #  @param position 货位号
+    #  @return 映射项；未找到返回None
+    def _currentMappingItem(self, position: str) -> MappingItem | None:
+        item: MappingItem | None = self._mappingItemsByPosition.get(position)
+        if item is None or not item.group:
+            return item
+        toolId: str = self._currentToolVar.get().strip()
+        if not toolId:
+            return item
+        for groupItem in self._mappingGroups.get(item.group, ()):
+            if groupItem.toolId == toolId:
+                return groupItem
+        return item
+
     ## @brief 按货位号从映射表取出该货位的五位色号
     #  @details 色号以 mapping.xml 的 colorCodes 为唯一来源，五位合法性由 MappingLoader 校验
     #  @param position 货位号
     #  @return 该货位按环序号排列的五位色号元组
     #  @raises EdgeError 映射表缺少该货位时抛出
     def _colorCodesForPosition(self, position: str) -> tuple[int, ...]:
-        colorCodes: tuple[int, ...] | None = self._mappingColorCodes.get(position)
-        if colorCodes is None:
+        item: MappingItem | None = self._currentMappingItem(position)
+        if item is None:
             raise EdgeError(
                 ErrorCode.CONFIG,
                 f"映射表 mapping.xml 缺少货位 {position} 的 colorCodes，无法带入色号",
             )
-        return colorCodes
+        return item.colorCodes
 
     ## @brief 点选一个色环圆心：校验位置并记录 XY 坐标，色号按映射表带入
     #  @param point 原图像素点
@@ -2424,6 +3251,21 @@ class CalibrationApp(tk.Tk):
             self._setStatus("圆心必须落在 ROI 内")
             return
         cx, cy = point
+        ringIndex: int = len(self._rings) + RING_INDEX_MIN
+        position: str = normalizePosition(self._positionVar.get())
+        try:
+            mappingColorCodes: tuple[int, ...] = self._colorCodesForPosition(position)
+        except EdgeError as error:
+            self._setStatus(str(error))
+            return
+        colorCode: int = mappingColorCodes[ringIndex - RING_INDEX_MIN]
+        refinedX, refinedY, baseVotes, refinedVotes, moved = refineRingCenter(
+            self._hsvFrame, point, colorCode, self._colorEntries, self._roi,
+        )
+        cx, cy = refinedX, refinedY
+        if not pointInsideRoi((cx, cy), self._roi):
+            self._setStatus("圆心微调后超出ROI，已保留原点")
+            cx, cy = point
         for ring in self._rings:
             if (
                 abs(ring.cx - cx) <= self._calibrationSettings.minRingDistance
@@ -2438,14 +3280,6 @@ class CalibrationApp(tk.Tk):
         except EdgeError as error:
             self._setStatus(str(error))
             return
-        ringIndex: int = len(self._rings) + RING_INDEX_MIN
-        position: str = normalizePosition(self._positionVar.get())
-        try:
-            mappingColorCodes: tuple[int, ...] = self._colorCodesForPosition(position)
-        except EdgeError as error:
-            self._setStatus(str(error))
-            return
-        colorCode: int = mappingColorCodes[ringIndex - RING_INDEX_MIN]
         ring: RingPoint = RingPoint(
             index=ringIndex,
             cx=cx,
@@ -2457,9 +3291,13 @@ class CalibrationApp(tk.Tk):
         self._rings.append(ring)
         self._lastRingPoint = point
         self._drawOverlay()
+        refineText: str = (
+            f"，圆心微调 {point}→({cx},{cy})，期望色命中 {baseVotes}→{refinedVotes}"
+            if moved else ""
+        )
         self._setStatus(
             f"色环 {ringIndex} 已记录坐标 ({cx},{cy})，"
-            f"色号 {colorCode} 按映射表带入，中心 HSV={medianHsv}"
+            f"色号 {colorCode} 按映射表带入，中心 HSV={medianHsv}{refineText}"
         )
 
     ## @brief 由当前界面状态构造一条标定记录
@@ -2568,6 +3406,39 @@ class CalibrationApp(tk.Tk):
                 )
         return rows
 
+    ## @brief 生成相机绑定配置签名，用于避免每次切CAM重复解析
+    #  @param identityConfig config.ini中的摄像头身份配置
+    #  @return 可比较的字符串签名
+    def _cameraConfigSignature(self, identityConfig: dict[str, str]) -> str:
+        keys = sorted(identityConfig)
+        return "|".join(f"{key}={identityConfig[key]}" for key in keys)
+
+    ## @brief 生成相机区显示的USB位置绑定摘要
+    #  @param identityConfig config.ini中的摄像头身份配置
+    #  @return 显示文本
+    def _formatCameraBindingText(
+        self, identityConfig: dict[str, str], cameraIndex: int,
+    ) -> str:
+        key: str = f"{CAMERA_IDENTITY_KEY_PREFIX}{cameraIndex}"
+        location: str = str(identityConfig.get(key, "")).strip()
+        return f"USB位置绑定：CAM{cameraIndex}={location or '未绑定'}"
+
+    ## @brief 读取config.ini中的摄像头稳定身份配置
+    #  @return 键到值的字典
+    def _readCameraIdentityConfig(self) -> dict[str, str]:
+        parser: configparser.ConfigParser = configparser.ConfigParser()
+        try:
+            parser.read(self._configPath, encoding=CONFIG_ENCODING)
+        except (OSError, configparser.Error):
+            return {}
+        if not parser.has_section(USB_SECTION):
+            return {}
+        result: dict[str, str] = {}
+        for key, value in parser.items(USB_SECTION):
+            if key.startswith(CAMERA_IDENTITY_KEY_PREFIX) or key == CAMERA_IDENTITY_PROBE_MAX_KEY:
+                result[key] = value.strip()
+        return result
+
     ## @brief 启动时用 MappingLoader 读 position→toolId 与五位色号，并按几何归属镜头分组
     def _loadPositionList(self) -> None:
         mappingItems: tuple[MappingItem, ...] = ()
@@ -2577,6 +3448,16 @@ class CalibrationApp(tk.Tk):
             self._setStatus(f"映射表读取失败，货位清单为空：{error}")
         self._mappingColorCodes = {
             mappingItem.position: mappingItem.colorCodes for mappingItem in mappingItems
+        }
+        self._mappingItemsByPosition = {
+            mappingItem.position: mappingItem for mappingItem in mappingItems
+        }
+        groups: dict[str, list[MappingItem]] = defaultdict(list)
+        for mappingItem in mappingItems:
+            if mappingItem.group:
+                groups[mappingItem.group].append(mappingItem)
+        self._mappingGroups = {
+            group: tuple(items) for group, items in groups.items()
         }
         # 换货位/换帧序列，清空实际色缓存避免串味
         self._clearActualColorCache()
@@ -2609,6 +3490,7 @@ class CalibrationApp(tk.Tk):
                 )
                 knownPositions.add(row.position)
         self._refreshPositionTree()
+        self._refreshCurrentToolCombo()
         if self._currentFrame is None:
             self._renderPlaceholderFrame()
         self._refreshSummary()
@@ -2627,13 +3509,29 @@ class CalibrationApp(tk.Tk):
         for entry in self._positionEntries:
             if entry.cameraIndex != selectedCamera:
                 continue
+            displayItem: MappingItem | None = self._mappingItemsByPosition.get(
+                entry.position,
+            )
+            displayToolId: str = formatPositionToolIds(
+                displayItem, self._mappingGroups,
+            ) or entry.toolId
+            displayCodes: tuple[int, ...] | None = self._mappingColorCodes.get(
+                entry.position,
+            )
+            isSelectedPosition: bool = entry.position == self._positionVar.get()
+            if displayItem is not None and isSelectedPosition:
+                selectedItem: MappingItem | None = self._currentMappingItem(
+                    entry.position,
+                )
+                if selectedItem is not None:
+                    displayCodes = selectedItem.colorCodes
             self._positionTree.insert(
                 "", tk.END,
                 values=(
                     entry.position,
-                    entry.toolId,
+                    displayToolId,
                     CALIBRATED_YES if entry.position in calibrated else CALIBRATED_NO,
-                    formatPresetColorCodes(self._mappingColorCodes.get(entry.position)),
+                    formatPresetColorCodes(displayCodes),
                 ),
             )
         ## mapping 里没有但 geometry 已有的货位也补进清单，便于核对与清理
@@ -2738,6 +3636,848 @@ class CalibrationApp(tk.Tk):
             f"货位 {position} 已移动到 CAM{cameraIndex}，geometry.xml 已更新"
         )
 
+    ## @brief 勾选一组BooleanVar；用于白名单预览“全选”
+    #  @param variables BooleanVar列表
+    #  @return 无
+    def _checkAll(self, variables: list[tk.BooleanVar]) -> None:
+        for variable in variables:
+            variable.set(True)
+
+    ## @brief 显示白名单采集预览，返回用户勾选要写入的(key,规则)列表
+    #  @param position 货位号
+    #  @param toolId 期望工具号
+    #  @param previewRows 每项为(ring,mismatchFrames,frameCount,rules,reason)
+    #  @return 用户确认后返回选中规则；取消返回空列表
+    def _showWhitelistPreview(
+        self, position: str, toolId: str, acceptanceText: str,
+        previewRows: list[tuple[int, int, int, list[dict[str, str]], str]],
+    ) -> list[tuple[tuple[str, int], list[dict[str, str]]]]:
+        result: list[tuple[tuple[str, int], list[dict[str, str]]]] = []
+        dialog: tk.Toplevel = tk.Toplevel(self)
+        dialog.title("白名单采集预览")
+        dialog.transient(self)
+        dialog.resizable(False, False)
+        tk.Label(
+            dialog,
+            text=(
+                f"货位 {position} / 工具 {toolId}\n"
+                f"{acceptanceText}\n"
+                "以下是当前观测到的抖动环。请只勾选确实正常、需要写入白名单的环。\n"
+                "点击“确认改写并写入”后，将改写白名单文件并自动备份旧文件。\n"
+                "写入时会合并到已有白名单，不会覆盖既有规则。"
+            ),
+            justify=tk.LEFT,
+        ).pack(fill=tk.X, padx=PADDING, pady=PADDING)
+        variables: list[tk.BooleanVar] = []
+        selectableRows: list[tuple[int, int, int, list[dict[str, str]], str]] = []
+        for ring, mismatchFrames, frameCount, rules, reason in previewRows:
+            if reason:
+                tk.Label(
+                    dialog,
+                    text=f"环{ring}：抖动 {mismatchFrames}/{frameCount}帧；{reason}",
+                    foreground="#B00020",
+                ).pack(anchor=tk.W, padx=PADDING * 2, pady=(PADDING, 0))
+                continue
+            defaultSelected: bool = mismatchFrames <= frameCount // 2
+            variable: tk.BooleanVar = tk.BooleanVar(value=defaultSelected)
+            variables.append(variable)
+            selectableRows.append((ring, mismatchFrames, frameCount, rules, reason))
+            text: str = f"环{ring}：抖动 {mismatchFrames}/{frameCount}帧"
+            if not defaultSelected:
+                text += "（抖动过半，默认不勾选）"
+            tk.Checkbutton(dialog, text=text, variable=variable).pack(
+                anchor=tk.W, padx=PADDING * 2,
+            )
+            ruleText: str = " / ".join(
+                f"固定{rule['color']} H{rule['hMin']}-{rule['hMax']} "
+                f"S{rule['sMin']}-{rule['sMax']} V{rule['vMin']}-{rule['vMax']}"
+                for rule in rules
+            )
+            tk.Label(dialog, text=ruleText, foreground="#555555").pack(
+                anchor=tk.W, padx=PADDING * 4,
+            )
+        buttonFrame: ttk.Frame = ttk.Frame(dialog)
+        buttonFrame.pack(fill=tk.X, pady=PADDING)
+
+        def confirm() -> None:
+            nonlocal result
+            for (ring, _mismatch, _count, rules, _reason), variable in zip(
+                selectableRows, variables,
+            ):
+                if variable.get():
+                    result.append(((position, ring), rules))
+            dialog.destroy()
+
+        ttk.Button(
+            buttonFrame, text="全选", command=lambda: self._checkAll(variables),
+        ).pack(side=tk.RIGHT, padx=PADDING)
+        ttk.Button(buttonFrame, text="确认改写并写入", command=confirm).pack(
+            side=tk.RIGHT, padx=PADDING,
+        )
+        ttk.Button(buttonFrame, text="取消", command=dialog.destroy).pack(
+            side=tk.RIGHT,
+        )
+        self._centerToplevel(dialog, 540, 260 + len(previewRows) * 48)
+        dialog.grab_set()
+        self.wait_window(dialog)
+        return result
+
+    ## @brief 读取界面设置的白名单采集时长和动态最大帧数
+    #  @return (采集秒数, 最大帧数)
+    def _whitelistCaptureSettings(self) -> tuple[float, int]:
+        captureSec: int = parseFiniteInt(
+            self._whitelistDurationVar.get(),
+            int(WHITELIST_CAPTURE_SEC),
+            WHITELIST_CAPTURE_SEC_MIN,
+            WHITELIST_CAPTURE_SEC_MAX,
+        )
+        maxFrames: int = max(
+            WHITELIST_MIN_FRAMES, captureSec * WHITELIST_MAX_FPS,
+        )
+        return float(captureSec), maxFrames
+
+    ## @brief 打开发货位清单弹窗，选择需要一键采集白名单的货位
+    #  @return 无
+    def _openBatchWhitelistDialog(self) -> None:
+        if self._whitelistCollecting or self._batchWhitelistActive:
+            messagebox.showwarning("无法批量采集", "当前已有白名单采集任务在运行")
+            return
+        unsavedPosition = self._currentUnsavedPosition()
+        if unsavedPosition is not None:
+            messagebox.showwarning(
+                "无法批量采集", f"货位 {unsavedPosition} 定位尚未保存，请先点“更新”。",
+            )
+            return
+        candidates: list[tuple[str, int, str, tuple[str, ...]]] = []
+        for row in self._calibrationRows:
+            if not row.isCalibration:
+                continue
+            mappingItem = self._mappingItemsByPosition.get(row.position)
+            if mappingItem is None:
+                continue
+            if row.cameraIndex not in self._cameraIndices:
+                continue
+            if mappingItem.group:
+                groupItems = self._mappingGroups.get(mappingItem.group, ())
+                tools = tuple(item.toolId for item in groupItems)
+            else:
+                tools = (mappingItem.toolId,)
+            if not tools:
+                continue
+            candidates.append((row.position, row.cameraIndex, mappingItem.group, tools))
+        if not candidates:
+            messagebox.showwarning("无法批量采集", "没有已保存且已标定的货位可选")
+            return
+
+        dialog = tk.Toplevel(self)
+        dialog.title("一键采集白名单")
+        dialog.transient(self)
+        dialog.resizable(True, True)
+        mainFrame = ttk.Frame(dialog, padding=PADDING)
+        mainFrame.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(
+            mainFrame,
+            text=(
+                "点击“选择”列勾选货位；选中一行后在下方“当前工具”下拉框选择组内工具；"
+                "采集前必须确认实物已按色环摆放。"
+            ),
+            wraplength=STATUS_WRAP_LENGTH,
+        ).pack(fill=tk.X)
+
+        listFrame = ttk.Frame(mainFrame)
+        listFrame.pack(fill=tk.BOTH, expand=True, pady=PADDING)
+        columns = ("selected", "position", "camera", "group", "tool")
+        tree = ttk.Treeview(
+            listFrame, columns=columns, show="headings", height=16,
+        )
+        headings = {
+            "selected": ("选择", 60),
+            "position": ("货位", 100),
+            "camera": ("CAM", 80),
+            "group": ("互换组", 140),
+            "tool": ("当前工具", 180),
+        }
+        for column in columns:
+            text, width = headings[column]
+            tree.heading(column, text=text)
+            tree.column(column, width=width, anchor=tk.W)
+        scrollbar = ttk.Scrollbar(
+            listFrame, orient=tk.VERTICAL, command=tree.yview,
+        )
+        tree.configure(yscrollcommand=scrollbar.set)
+        tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        toolSequences: dict[str, tuple[str, ...]] = {}
+        itemPositions: dict[str, str] = {}
+        for position, cameraIndex, group, tools in candidates:
+            toolSequences[position] = tools
+            itemId = tree.insert(
+                "", tk.END,
+                values=("□", position, f"CAM{cameraIndex}", group or "—", tools[0]),
+            )
+            itemPositions[itemId] = position
+
+        def toggleSelection(itemId: str) -> None:
+            values = list(tree.item(itemId, "values"))
+            values[0] = "✓" if values[0] == "□" else "□"
+            tree.item(itemId, values=values)
+
+        def onTreeClick(event: tk.Event[ttk.Treeview]) -> None:
+            itemId = tree.identify_row(event.y)
+            if not itemId:
+                return
+            column = tree.identify_column(event.x)
+            if column == "#1":
+                toggleSelection(itemId)
+
+        tree.bind("<Button-1>", onTreeClick)
+
+        toolComboVar = tk.StringVar(value="")
+        ttk.Label(mainFrame, text="当前工具：").pack(fill=tk.X)
+        currentToolCombo = ttk.Combobox(
+            mainFrame, textvariable=toolComboVar, state="readonly", width=20,
+        )
+        currentToolCombo.pack(fill=tk.X, pady=(0, PADDING))
+
+        def refreshToolCombo() -> None:
+            selected = tree.selection()
+            if not selected:
+                currentToolCombo["values"] = ()
+                toolComboVar.set("")
+                return
+            position = itemPositions.get(selected[0], "")
+            tools = toolSequences.get(position, ())
+            currentToolCombo["values"] = list(tools)
+            currentValue = list(tree.item(selected[0], "values"))[4]
+            toolComboVar.set(currentValue if currentValue in tools else "")
+
+        def applyToolToSelection() -> None:
+            selectedTool = toolComboVar.get().strip()
+            if not selectedTool:
+                return
+            for itemId in tree.selection():
+                position = itemPositions.get(itemId, "")
+                if selectedTool in toolSequences.get(position, ()):
+                    values = list(tree.item(itemId, "values"))
+                    values[4] = selectedTool
+                    tree.item(itemId, values=values)
+
+        currentToolCombo.bind("<<ComboboxSelected>>", lambda _event: applyToolToSelection())
+        tree.bind("<<TreeviewSelect>>", lambda _event: refreshToolCombo())
+        if tree.get_children():
+            tree.selection_set(tree.get_children()[0])
+            refreshToolCombo()
+
+        confirmVar = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            mainFrame,
+            text="我已确认所选货位已按实际色环摆放，且当前工具选择正确",
+            variable=confirmVar,
+        ).pack(fill=tk.X)
+
+        def setAllSelected(selected: str) -> None:
+            for itemId in tree.get_children():
+                values = list(tree.item(itemId, "values"))
+                values[0] = selected
+                tree.item(itemId, values=values)
+
+        def startBatch() -> None:
+            jobs: list[BatchWhitelistJob] = []
+            for itemId in tree.get_children():
+                values = list(tree.item(itemId, "values"))
+                if values[0] != "✓":
+                    continue
+                position = values[1]
+                cameraIndex = int(str(values[2]).replace("CAM", ""))
+                jobs.append(BatchWhitelistJob(position, cameraIndex, values[3], values[4]))
+            if not jobs:
+                messagebox.showwarning("无法批量采集", "请至少勾选一个货位")
+                return
+            summary = "\n".join(
+                f"{job.position} / CAM{job.cameraIndex} / {job.toolId}"
+                for job in jobs
+            )
+            confirmText = (
+                f"请确认以下货位已按实际色环摆放，且当前工具选择正确："
+                f"\n\n{summary}\n\n"
+                "批量模式会自动写入可生成的规则；范围过宽规则自动跳过；"
+                "结束后统一汇总结果。"
+            )
+            if not confirmVar.get() and not messagebox.askyesno(
+                "一键采集白名单摆放确认", confirmText,
+            ):
+                return
+            if confirmVar.get() and not messagebox.askyesno(
+                "一键采集白名单确认",
+                f"即将采集以下 {len(jobs)} 个货位：\n\n{summary}\n\n"
+                "批量模式会自动写入可生成的规则。",
+            ):
+                return
+            dialog.destroy()
+            self._startBatchWhitelist(jobs)
+
+        buttonFrame = ttk.Frame(mainFrame)
+        buttonFrame.pack(fill=tk.X)
+        ttk.Button(
+            buttonFrame, text="全选", command=lambda: setAllSelected("✓"),
+        ).pack(side=tk.LEFT, padx=PADDING)
+        ttk.Button(
+            buttonFrame, text="清空", command=lambda: setAllSelected("□"),
+        ).pack(side=tk.LEFT, padx=PADDING)
+        ttk.Button(buttonFrame, text="开始批量采集", command=startBatch).pack(
+            side=tk.RIGHT, padx=PADDING,
+        )
+        ttk.Button(buttonFrame, text="取消", command=dialog.destroy).pack(
+            side=tk.RIGHT, padx=PADDING,
+        )
+        self._centerToplevel(dialog, 760, 520)
+
+    ## @brief 启动一键白名单批量任务
+    #  @param jobs 批量任务列表
+    #  @return 无
+    def _startBatchWhitelist(self, jobs: list[BatchWhitelistJob]) -> None:
+        self._batchWhitelistActive = True
+        self._batchWhitelistJobs = list(jobs)
+        self._batchWhitelistIndex = 0
+        self._batchWhitelistResults = []
+        progress = tk.Toplevel(self)
+        progress.title("一键采集白名单进度")
+        progress.transient(self)
+        progress.resizable(False, False)
+        progressLabel = tk.Label(
+            progress, text=f"批量 1/{len(jobs)}：准备中", wraplength=STATUS_WRAP_LENGTH,
+        )
+        progressLabel.pack(fill=tk.X, padx=PADDING, pady=PADDING)
+        progressBar = ttk.Progressbar(
+            progress, orient=tk.HORIZONTAL, mode="determinate",
+            maximum=len(jobs), value=0,
+        )
+        progressBar.pack(fill=tk.X, padx=PADDING, pady=PADDING)
+        ttk.Button(progress, text="取消后续货位", command=self._cancelBatchWhitelist).pack(
+            fill=tk.X, padx=PADDING, pady=PADDING,
+        )
+        self._centerToplevel(progress, 520, 150)
+        self._batchProgress = progress
+        self._batchProgressLabel = progressLabel
+        self._batchProgressBar = progressBar
+        self._runNextBatchWhitelistJob()
+
+    ## @brief 取消批量白名单后续货位
+    #  @return 无
+    def _cancelBatchWhitelist(self) -> None:
+        if not self._batchWhitelistActive:
+            return
+        self._whitelistCollecting = False
+        self._batchWhitelistResults.append("用户取消后续货位")
+        self._batchWhitelistIndex = len(self._batchWhitelistJobs)
+        self._runNextBatchWhitelistJob()
+
+    ## @brief 执行下一个一键白名单任务
+    #  @return 无
+    def _runNextBatchWhitelistJob(self) -> None:
+        if not self._batchWhitelistActive:
+            return
+        if self._batchWhitelistIndex >= len(self._batchWhitelistJobs):
+            self._finishBatchWhitelist()
+            return
+        if self._batchProgressLabel is not None:
+            batchText = (
+                f"批量 {self._batchWhitelistIndex + 1}/"
+                f"{len(self._batchWhitelistJobs)}：准备中"
+            )
+            self._batchProgressLabel.configure(text=batchText)
+        if self._batchProgressBar is not None:
+            self._batchProgressBar.configure(value=self._batchWhitelistIndex)
+        job = self._batchWhitelistJobs[self._batchWhitelistIndex]
+        self._positionVar.set(job.position)
+        self._currentToolVar.set(job.toolId)
+        self._cameraCombo.set(str(job.cameraIndex))
+        self._cameraBindingTextVar.set(
+            self._formatCameraBindingText(
+                self._readCameraIdentityConfig(), job.cameraIndex,
+            ),
+        )
+        self._syncLensInputs(job.cameraIndex)
+        self._refreshPositionTreeQuietly()
+        self._openCameraByIndex(job.cameraIndex, switchFromOpen=True)
+        if self._capture is None or self._openCameraIndex != job.cameraIndex:
+            self._batchWhitelistResults.append(
+                f"{job.position}：相机 CAM{job.cameraIndex} 打开失败",
+            )
+            if self._batchProgressLabel is not None:
+                self._batchProgressLabel.configure(
+                    text=f"{job.position}：相机 CAM{job.cameraIndex} 打开失败",
+                )
+            self._batchWhitelistIndex += 1
+            self.after(WHITELIST_CAPTURE_SLICE_MS, self._runNextBatchWhitelistJob)
+            return
+        savedRow = self._savedRowForPosition(job.position)
+        mappingItem = self._mappingItemsByPosition.get(job.position)
+        if savedRow is None or mappingItem is None:
+            self._batchWhitelistResults.append(f"{job.position}：定位或映射缺失")
+            self._batchWhitelistIndex += 1
+            self.after(WHITELIST_CAPTURE_SLICE_MS, self._runNextBatchWhitelistJob)
+            return
+        groupMode = bool(mappingItem.group)
+        if groupMode:
+            selectedItem = next(
+                (
+                    item for item in self._mappingGroups.get(mappingItem.group, ())
+                    if item.toolId == job.toolId
+                ),
+                None,
+            )
+        else:
+            selectedItem = mappingItem
+        if selectedItem is None or len(selectedItem.colorCodes) != RING_COUNT:
+            self._batchWhitelistResults.append(f"{job.position}：工具或色码非法")
+            self._batchWhitelistIndex += 1
+            self.after(WHITELIST_CAPTURE_SLICE_MS, self._runNextBatchWhitelistJob)
+            return
+        captureSec, maxFrames = self._whitelistCaptureSettings()
+        progress = self._batchProgress
+        progressLabel = self._batchProgressLabel
+        progressBar = self._batchProgressBar
+        if progress is None or progressLabel is None or progressBar is None:
+            self._batchWhitelistResults.append(f"{job.position}：批量进度窗不可用")
+            self._batchWhitelistIndex += 1
+            self.after(WHITELIST_CAPTURE_SLICE_MS, self._runNextBatchWhitelistJob)
+            return
+        progressBar.configure(maximum=int(captureSec * 1000), value=0)
+        state = WhitelistCaptureState(
+            capture=self._capture,
+            progress=progress,
+            progressLabel=progressLabel,
+            progressBar=progressBar,
+            position=job.position,
+            savedRow=savedRow,
+            expectedCodes=tuple(selectedItem.colorCodes),
+            expectedToolId=selectedItem.toolId,
+            groupMode=groupMode,
+            captureSec=captureSec,
+            maxFrames=maxFrames,
+            mismatchSamplesByRing={ring.index: [] for ring in savedRow.rings},
+            mismatchByRing={ring.index: 0 for ring in savedRow.rings},
+            frameSamples=[],
+            startedAt=monotonic(),
+            frameCount=0,
+            batch=True,
+        )
+        self._whitelistCollecting = True
+        self.after(
+            WHITELIST_CAPTURE_SLICE_MS,
+            lambda: self._collectWhitelistStep(state),
+        )
+
+    ## @brief 一键白名单全部完成后的汇总
+    #  @return 无
+    def _finishBatchWhitelist(self) -> None:
+        self._batchWhitelistActive = False
+        if self._batchProgress is not None and self._batchProgress.winfo_exists():
+            self._batchProgress.destroy()
+        self._batchProgress = None
+        self._batchProgressLabel = None
+        self._batchProgressBar = None
+        results = list(self._batchWhitelistResults)
+        self._batchWhitelistJobs = []
+        self._batchWhitelistResults = []
+        summary = "\n".join(results) if results else "没有选中货位"
+        messagebox.showinfo("一键采集白名单完成", summary)
+        self._setStatus(f"一键采集白名单完成：{len(results)} 个货位")
+
+    ## @brief 为当前已保存货位采集颜色例外白名单
+    #  @return 无
+    def _collectWhitelist(self) -> None:
+        if not self._requireOpenCameraForEdit("采集白名单"):
+            messagebox.showwarning("无法采集白名单", "请先打开相机，再采集白名单")
+            return
+        unsavedPosition: str | None = self._currentUnsavedPosition()
+        if unsavedPosition is not None:
+            messagebox.showwarning(
+                "无法采集白名单",
+                f"货位 {unsavedPosition} 定位尚未保存，请先点“更新”。",
+            )
+            return
+        try:
+            position: str = normalizePosition(self._positionVar.get())
+        except EdgeError as error:
+            messagebox.showwarning("无法采集白名单", str(error))
+            return
+        savedRow: CalibrationRow | None = self._savedRowForPosition(position)
+        if savedRow is None:
+            messagebox.showwarning(
+                "无法采集白名单", f"货位 {position} 尚无已保存定位，不能采集白名单",
+            )
+            return
+        mapping = MappingLoader().load(str(MAPPING_PATH))
+        mappingItem: MappingItem | None = mapping.byPosition(position)
+        if mappingItem is None:
+            messagebox.showwarning(
+                "无法采集白名单", f"货位 {position} 在 mapping.xml 中不存在",
+            )
+            return
+        groupMode: bool = bool(mappingItem.group)
+        selectedToolId: str = self._currentToolVar.get().strip()
+        if groupMode:
+            if not selectedToolId:
+                messagebox.showwarning(
+                    "无法采集白名单",
+                    f"货位 {position} 属于互换组 {mappingItem.group}，请先选择当前工具。",
+                )
+                return
+            groupItems: tuple[MappingItem, ...] = self._mappingGroups.get(
+                mappingItem.group, (),
+            )
+            selectedItem: MappingItem | None = next(
+                (item for item in groupItems if item.toolId == selectedToolId), None,
+            )
+            if selectedItem is None:
+                messagebox.showwarning(
+                    "无法采集白名单",
+                    f"当前工具 {selectedToolId} 不属于互换组 {mappingItem.group}。",
+                )
+                return
+        else:
+            selectedItem = mappingItem
+        expectedToolId = selectedItem.toolId
+        expectedCodes: tuple[int, ...] = tuple(int(code) for code in selectedItem.colorCodes)
+        if len(expectedCodes) != RING_COUNT:
+            messagebox.showwarning(
+                "无法采集白名单", f"货位 {position} 期望色号数量非法",
+            )
+            return
+        captureSec, maxFrames = self._whitelistCaptureSettings()
+        if not messagebox.askyesno(
+            "采集白名单确认",
+            f"即将针对当前货位采集白名单：\n\n"
+            f"货位：{position}\n工具：{expectedToolId}\n"
+            "状态：已保存/已标注；仅对该货位采集\n"
+            f"互换组：{mappingItem.group or '无'}\n"
+            f"观测时长：{captureSec:g}秒\n"
+            f"最少/最多帧数：{WHITELIST_MIN_FRAMES}/{maxFrames}\n\n"
+            "请确认该工具与当前货位一致，采集期间不要移动工具或相机。",
+        ):
+            self._setStatus("用户取消白名单采集")
+            return
+        progress: tk.Toplevel = tk.Toplevel(self)
+        progress.title("白名单采集中")
+        progress.transient(self)
+        progress.resizable(False, False)
+        progressLabel: tk.Label = tk.Label(
+            progress, text=f"正在采集货位 {position}：0帧 / 0.0秒"
+        )
+        progressLabel.pack(fill=tk.X, padx=PADDING, pady=PADDING)
+        progressBar: ttk.Progressbar = ttk.Progressbar(
+            progress, orient=tk.HORIZONTAL, mode="determinate",
+            maximum=int(captureSec * 1000),
+        )
+        progressBar.pack(fill=tk.X, padx=PADDING, pady=PADDING)
+        self._centerToplevel(progress, 420, 110)
+        state = WhitelistCaptureState(
+            capture=self._capture,
+            progress=progress,
+            progressLabel=progressLabel,
+            progressBar=progressBar,
+            position=position,
+            savedRow=savedRow,
+            expectedCodes=expectedCodes,
+            expectedToolId=expectedToolId,
+            groupMode=groupMode,
+            captureSec=captureSec,
+            maxFrames=maxFrames,
+            mismatchSamplesByRing={
+                ring.index: [] for ring in savedRow.rings
+            },
+            mismatchByRing={ring.index: 0 for ring in savedRow.rings},
+            frameSamples=[],
+            startedAt=monotonic(),
+            frameCount=0,
+        )
+        self._whitelistCollecting = True
+        self.after(WHITELIST_CAPTURE_SLICE_MS, lambda: self._collectWhitelistStep(state))
+        return
+
+    ## @brief 白名单采集分片：每次只采一帧，让Tk主线程保持响应
+    #  @param state 采集状态字典
+    #  @return 无
+    def _collectWhitelistStep(self, state: WhitelistCaptureState) -> None:
+        if not self._whitelistCollecting:
+            return
+        progress: tk.Toplevel = state.progress
+        capture: Any = state.capture
+        if not progress.winfo_exists() or capture is None or self._capture is not capture:
+            self._whitelistCollecting = False
+            if progress.winfo_exists():
+                progress.destroy()
+            self._setStatus("白名单采集中止：相机句柄已变化")
+            return
+        elapsedMs: int = int((monotonic() - state.startedAt) * 1000)
+        if (
+            elapsedMs >= state.captureSec * 1000
+            or state.frameCount >= state.maxFrames
+        ):
+            self._whitelistCollecting = False
+            if not state.batch and progress.winfo_exists():
+                progress.destroy()
+            self._finishWhitelistCapture(state)
+            return
+        try:
+            frame: np.ndarray = readFrame(capture)
+            hsvFrame: np.ndarray = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+            frameEvidence: list[tuple[int, int, int, int, int]] = []
+            for ring in state.savedRow.rings:
+                if state.expectedCodes[ring.index - 1] == WILDCARD_CODE:
+                    frameEvidence.append((ring.index, WILDCARD_CODE, 0, 0, 0))
+                    continue
+                hsv: tuple[int, int, int] = sampleMedianHsvForWhitelist(
+                    hsvFrame, ring.cx, ring.cy, self._calibrationSettings.sampleRadius,
+                )
+                code: int = recognizeColorAt(
+                    hsvFrame, ring.cx, ring.cy, self._colorEntries,
+                    radius=ACTUAL_SAMPLE_RADIUS,
+                )
+                frameEvidence.append((ring.index, code, hsv[0], hsv[1], hsv[2]))
+                code = applyColorExceptionCode(
+                    self._whitelistRules, state.position, ring.index, hsv,
+                    code, state.expectedToolId, state.groupMode,
+                )
+                if code == COLOR_UNRECOGNIZED or code != state.expectedCodes[ring.index - 1]:
+                    state.mismatchByRing[ring.index] += 1
+                    state.mismatchSamplesByRing[ring.index].append(hsv)
+            state.frameSamples.append(frameEvidence)
+            state.frameCount += 1
+            batchPrefix = (
+                f"批量 {self._batchWhitelistIndex + 1}/{len(self._batchWhitelistJobs)} "
+                if state.batch and self._batchWhitelistActive else ""
+            )
+            state.progressLabel.configure(
+                text=(
+                    f"{batchPrefix}正在采集货位 {state.position}："
+                    f"{state.frameCount}帧 / {elapsedMs / 1000:.1f}秒"
+                ),
+            )
+            state.progressBar.configure(
+                value=min(elapsedMs, int(state.captureSec * 1000)),
+            )
+        except Exception as error:
+            self._whitelistCollecting = False
+            if state.batch:
+                self._batchWhitelistResults.append(f"{state.position}：采集失败 {error}")
+                self._batchWhitelistIndex += 1
+                self.after(WHITELIST_CAPTURE_SLICE_MS, self._runNextBatchWhitelistJob)
+                return
+            if progress.winfo_exists():
+                progress.destroy()
+            messagebox.showerror("白名单采集失败", str(error))
+            self._setStatus(f"白名单采集失败：{error}")
+            return
+        self.after(
+            WHITELIST_CAPTURE_SLICE_MS,
+            lambda: self._collectWhitelistStep(state),
+        )
+
+    ## @brief 白名单采集完成后的验收、预览和写盘
+    #  @param state 采集状态字典
+    #  @return 无
+    def _finishWhitelistCapture(self, state: WhitelistCaptureState) -> None:
+        position: str = state.position
+        savedRow: CalibrationRow = state.savedRow
+        expectedCodes: tuple[int, ...] = state.expectedCodes
+        expectedToolId: str = state.expectedToolId
+        groupMode: bool = state.groupMode
+        frameCount: int = state.frameCount
+        frameSamples: list[list[tuple[int, int, int, int, int]]] = state.frameSamples
+        mismatchByRing: dict[int, int] = state.mismatchByRing
+        mismatchSamplesByRing: dict[int, list[tuple[int, int, int]]] = (
+            state.mismatchSamplesByRing
+        )
+        observedDurationMs: int = int((monotonic() - state.startedAt) * 1000)
+        if frameCount < WHITELIST_MIN_FRAMES:
+            failure = f"{position}：样本不足 {frameCount}/{WHITELIST_MIN_FRAMES} 帧"
+            if state.batch:
+                self._batchWhitelistResults.append(failure)
+                self._batchWhitelistIndex += 1
+                self.after(WHITELIST_CAPTURE_SLICE_MS, self._runNextBatchWhitelistJob)
+                return
+            messagebox.showwarning(
+                "白名单样本不足",
+                f"本次只采到 {frameCount} 帧，少于 {WHITELIST_MIN_FRAMES} 帧，未生成白名单。",
+            )
+            self._setStatus(f"{position} 白名单采集帧数不足：{frameCount}帧")
+            return
+        observedAt: str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        currentPassed, currentTotal, currentFailed = evaluateWhitelistAcceptance(
+            position, frameSamples, expectedCodes, self._whitelistRules,
+            expectedToolId, groupMode,
+        )
+        acceptanceText: str = (
+            f"当前验收：{currentPassed}/{currentTotal}帧全环通过 "
+            f"({currentPassed / currentTotal * 100:.2f}%)；"
+            f"失败环统计：{dict(sorted(currentFailed.items())) or '无'}"
+        )
+        previewRows: list[tuple[int, int, int, list[dict[str, str]], str]] = []
+        for ring in sorted(savedRow.rings, key=lambda item: item.index):
+            expectedCode: int = expectedCodes[ring.index - 1]
+            if expectedCode == WILDCARD_CODE:
+                continue
+            if mismatchByRing[ring.index] == NUMERIC_MIN:
+                continue
+            try:
+                rules: list[dict[str, str]] = buildColorExceptionRules(
+                    position, ring.index, expectedCode, mismatchSamplesByRing[ring.index],
+                    frameCount, mismatchByRing[ring.index], observedDurationMs, observedAt,
+                    expectedToolId if groupMode else "",
+                )
+            except EdgeError as error:
+                previewRows.append((
+                    ring.index, mismatchByRing[ring.index], frameCount, [],
+                    f"不写入：{error}",
+                ))
+                continue
+            previewRows.append((
+                ring.index, mismatchByRing[ring.index], frameCount, rules, "",
+            ))
+        if not previewRows:
+            if state.batch:
+                self._batchWhitelistResults.append(f"{position}：全帧通过，无新规则")
+                self._batchWhitelistIndex += 1
+                self.after(WHITELIST_CAPTURE_SLICE_MS, self._runNextBatchWhitelistJob)
+                return
+            messagebox.showinfo(
+                "白名单验收通过",
+                f"{acceptanceText}\n该货位本轮全帧通过，未生成新白名单。",
+            )
+            self._setStatus(f"{position} 验收通过：{acceptanceText}")
+            return
+        if state.batch:
+            self._finishBatchWhitelistRules(
+                state, previewRows, acceptanceText,
+            )
+            return
+        selected: list[tuple[tuple[str, int], list[dict[str, str]]]] = self._showWhitelistPreview(
+            position, expectedToolId, acceptanceText, previewRows,
+        )
+        if not selected:
+            selectableCount: int = sum(
+                1 for _ring, _mismatch, _count, rules, reason in previewRows
+                if rules and not reason
+            )
+            if selectableCount == NUMERIC_MIN:
+                messagebox.showinfo(
+                    "未写入白名单",
+                    "本轮没有可写入的规则；抖动环均因范围过宽被跳过。",
+                )
+                self._setStatus("本轮没有可写入的白名单规则")
+            else:
+                self._setStatus("用户取消白名单写回")
+            return
+        rulesMap: dict[tuple[str, int], list[dict[str, str]]] = loadColorExceptionRules(
+            COLOR_EXCEPTIONS_PATH,
+        )
+        for key, selectedRules in selected:
+            rulesMap[key] = mergeColorExceptionRules(
+                rulesMap.get(key, []), selectedRules,
+            )
+        try:
+            writeColorExceptionRules(COLOR_EXCEPTIONS_PATH, rulesMap)
+        except (OSError, EdgeError) as error:
+            messagebox.showerror("白名单写盘失败", str(error))
+            self._setStatus(f"白名单写盘失败：{error}")
+            return
+        self._whitelistRules = loadColorExceptionRules(COLOR_EXCEPTIONS_PATH)
+        self._clearActualColorCache()
+        passedAfter, totalAfter, failedAfter = evaluateWhitelistAcceptance(
+            position, frameSamples, expectedCodes, self._whitelistRules,
+            expectedToolId, groupMode,
+        )
+        afterText: str = (
+            f"写入后验收：{passedAfter}/{totalAfter}帧全环通过 "
+            f"({passedAfter / totalAfter * 100:.2f}%)；"
+            f"失败环统计：{dict(sorted(failedAfter.items())) or '无'}"
+        )
+        changedRings: str = "、".join(
+            f"环{ring}" for _key, ring in sorted(
+                (key, key[1]) for key, _rules in selected
+            )
+        )
+        backupPath: Path = COLOR_EXCEPTIONS_PATH.with_suffix(
+            COLOR_EXCEPTIONS_PATH.suffix + ".bak",
+        )
+        rewriteText: str = (
+            "白名单已改写。\n"
+            f"货位：{position}\n"
+            f"改写环：{changedRings}\n"
+            f"规则文件：{COLOR_EXCEPTIONS_PATH}\n"
+            f"备份文件：{backupPath}\n\n"
+            f"{afterText}"
+        )
+        if failedAfter:
+            messagebox.showwarning(
+                "白名单已改写但未全通过",
+                rewriteText + "\n\n请继续点“采集白名单”补充剩余抖动。",
+            )
+        else:
+            messagebox.showinfo("白名单已改写并验收通过", rewriteText)
+        self._setStatus(
+            f"已改写白名单：{position}，改写环 {changedRings}，"
+            f"{afterText}，备份 {backupPath}"
+        )
+
+    ## @brief 批量模式写入当前货位生成的可写规则并继续下一货位
+    #  @param state 采集状态
+    #  @param previewRows 候选规则
+    #  @param acceptanceText 写入前验收文本
+    #  @return 无
+    def _finishBatchWhitelistRules(
+        self, state: WhitelistCaptureState,
+        previewRows: list[tuple[int, int, int, list[dict[str, str]], str]],
+        acceptanceText: str,
+    ) -> None:
+        position = state.position
+        selected: list[tuple[tuple[str, int], list[dict[str, str]]]] = []
+        skipped: list[str] = []
+        for ring, _mismatch, _count, rules, reason in previewRows:
+            if rules and not reason:
+                selected.append(((position, ring), rules))
+            elif reason:
+                skipped.append(f"环{ring}:{reason}")
+        if not selected:
+            self._batchWhitelistResults.append(
+                f"{position}：无可写规则；" + "；".join(skipped),
+            )
+            self._batchWhitelistIndex += 1
+            self.after(WHITELIST_CAPTURE_SLICE_MS, self._runNextBatchWhitelistJob)
+            return
+        rulesMap = loadColorExceptionRules(COLOR_EXCEPTIONS_PATH)
+        for key, selectedRules in selected:
+            rulesMap[key] = mergeColorExceptionRules(
+                rulesMap.get(key, []), selectedRules,
+            )
+        try:
+            writeColorExceptionRules(COLOR_EXCEPTIONS_PATH, rulesMap)
+        except (OSError, EdgeError) as error:
+            self._batchWhitelistResults.append(f"{position}：写盘失败 {error}")
+            self._batchWhitelistIndex += 1
+            self.after(WHITELIST_CAPTURE_SLICE_MS, self._runNextBatchWhitelistJob)
+            return
+        self._whitelistRules = loadColorExceptionRules(COLOR_EXCEPTIONS_PATH)
+        self._clearActualColorCache()
+        passed, total, failed = evaluateWhitelistAcceptance(
+            position, state.frameSamples, state.expectedCodes,
+            self._whitelistRules, state.expectedToolId, state.groupMode,
+        )
+        changedRings = "、".join(f"环{ring}" for _key, ring in sorted(selected))
+        skippedText = "；" + "；".join(skipped) if skipped else ""
+        result = (
+            f"{position}：已写入 {changedRings}；"
+            f"验收 {passed}/{total}；失败环 {dict(sorted(failed)) or '无'}{skippedText}"
+        )
+        self._batchWhitelistResults.append(result)
+        self._setStatus(f"一键采集完成 {position}：{acceptanceText}")
+        self._batchWhitelistIndex += 1
+        self.after(WHITELIST_CAPTURE_SLICE_MS, self._runNextBatchWhitelistJob)
+
     ## @brief 在抑制 Treeview 选中事件的前提下刷新货位清单
     def _refreshPositionTreeQuietly(self) -> None:
         self._suppressPositionSelection = True
@@ -2756,9 +4496,12 @@ class CalibrationApp(tk.Tk):
 
     ## @brief 取当前界面上 5 个圆心的几何数据，用于判断定位是否已改动
     #  @return 每项为（环号, cx, cy, radius）的元组
-    def _currentRingGeometry(self) -> tuple[tuple[int, int, int, int], ...]:
+    def _currentRingGeometry(self) -> tuple[tuple[int, int, int, int, int], ...]:
         return tuple(
-            (int(ring.index), int(ring.cx), int(ring.cy), int(ring.radius))
+            (
+                int(ring.index), int(ring.cx), int(ring.cy), int(ring.radius),
+                int(ring.colorCode),
+            )
             for ring in self._rings
         )
 
@@ -2777,12 +4520,26 @@ class CalibrationApp(tk.Tk):
         savedRow: CalibrationRow | None = self._savedRowForPosition(position)
         if savedRow is None:
             return position
-        savedRings: tuple[tuple[int, int, int, int], ...] = tuple(
-            (int(ring.index), int(ring.cx), int(ring.cy), int(ring.radius))
+        savedRings: tuple[tuple[int, int, int, int, int], ...] = tuple(
+            (
+                int(ring.index), int(ring.cx), int(ring.cy), int(ring.radius),
+                int(ring.colorCode),
+            )
             for ring in savedRow.rings
         )
+        currentRings = self._currentRingGeometry()
+        mappingIndex: dict[str, MappingItem] = self.__dict__.get(
+            "_mappingItemsByPosition", {},
+        )
+        mappingItem: MappingItem | None = mappingIndex.get(position)
+        compareGeometry = currentRings
+        savedGeometry = savedRings
+        if mappingItem is not None and mappingItem.group:
+            ## group货位切当前工具只改期望色显示，不改ROI/圆心；颜色不算定位未保存。
+            compareGeometry = tuple(item[:4] for item in currentRings)
+            savedGeometry = tuple(item[:4] for item in savedRings)
         ## 相机下拉只是查看上下文，切换相机不算定位修改；归属移动只能由右键菜单显式触发
-        if self._roi != savedRow.roi or self._currentRingGeometry() != savedRings:
+        if self._roi != savedRow.roi or compareGeometry != savedGeometry:
             return position
         return None
 
@@ -2873,6 +4630,7 @@ class CalibrationApp(tk.Tk):
         # 换货位/换帧序列，清空实际色缓存避免串味
         self._clearActualColorCache()
         self._positionVar.set(position)
+        self._refreshCurrentToolCombo()
         row: CalibrationRow | None = next(
             (item for item in self._calibrationRows if item.position == position), None
         )
@@ -2989,6 +4747,11 @@ class CalibrationApp(tk.Tk):
     #  @param event Combobox 选择事件
     def _onCameraSelected(self, event: tk.Event[ttk.Combobox]) -> None:
         cameraIndex: int = int(self._cameraCombo.get())
+        self._cameraBindingTextVar.set(
+            self._formatCameraBindingText(
+                self._readCameraIdentityConfig(), cameraIndex,
+            ),
+        )
         self._syncLensInputs(cameraIndex)
         self._positionFilterVar.set(f"CAM{cameraIndex}")
         self._refreshPositionTreeQuietly()
@@ -3039,16 +4802,24 @@ class CalibrationApp(tk.Tk):
         fourcc: str = profile.frameFourcc
         focus: float = profile.focusPosition
         zoom: float = profile.zoomPosition
-        deviceIndex: int = self._cameraIndices[cameraIndex - CAMERA_MIN]
+        deviceIndex: str = self._cameraBindings[cameraIndex - CAMERA_MIN].deviceAddr
         ## 切档位先释放旧句柄，再按 CameraDevice 顺序（宽→高→FOURCC）重开，最后下发定焦/变焦
         if self._capture is not None:
+            if self._openCameraIndex is not None:
+                self._captureByCameraIndex.pop(self._openCameraIndex, None)
             self._capture.release()
             self._capture = None
+            self._openCameraIndex = None
+            self._currentFrame = None
+            self._hsvFrame = None
         try:
-            self._capture = openCamera(deviceIndex, width, height, fourcc)
+            openedCapture = openCamera(deviceIndex, width, height, fourcc)
         except EdgeError as error:
+            self._clearActualColorCache()
             self._setStatus(str(error))
             return
+        self._capture = openedCapture
+        self._captureByCameraIndex[cameraIndex] = openedCapture
         self._openCameraIndex = cameraIndex
         self._cameraCombo.set(str(cameraIndex))
         zoomApplied: bool = applyFocusZoom(self._capture, focus, zoom)
@@ -3159,9 +4930,13 @@ class CalibrationApp(tk.Tk):
 
     ## @brief 关闭窗口前释放相机
     def _onClose(self) -> None:
-        if self._capture is not None:
-            self._capture.release()
-            self._capture = None
+        self._releaseOpenCamera()
+        for capture in self._captureByCameraIndex.values():
+            try:
+                capture.release()
+            except Exception:
+                pass
+        self._captureByCameraIndex.clear()
         self.destroy()
 
 

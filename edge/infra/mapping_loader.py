@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from edge.exceptions import EdgeError, ErrorCode
+from edge.infra.color_code_constants import WILDCARD_CODE
 
 ## @file edge/infra/mapping_loader.py
 ## @brief 映射表装载：XML 读成冻结色号映射，位置去 A- 对齐数据库，配置类问题一律当场判错
@@ -34,6 +35,8 @@ class MappingItem:
     toolId: str
     ## @brief 5 个色号（0~5，10为保留空位色）
     colorCodes: tuple[int, ...]
+    ## @brief 可互换工具组；空表示传统“一货位一工具”模式
+    group: str = ""
 
 
 ## @brief 映射表：冻结映射项集合，支持按货位号查映射
@@ -49,18 +52,36 @@ class MappingTable:
     _byColorCodes: dict[tuple[int, ...], MappingItem] = field(
         init=False, repr=False, compare=False, default_factory=dict,
     )
+    ## @brief 可互换工具组索引；空组不进入该索引
+    _byGroup: dict[str, tuple[MappingItem, ...]] = field(
+        init=False, repr=False, compare=False, default_factory=dict,
+    )
+    ## @brief 工具号索引；用于判断识别出的工具属于哪个互换组
+    _byToolId: dict[str, MappingItem] = field(
+        init=False, repr=False, compare=False, default_factory=dict,
+    )
 
     ## @brief 建立只读查找索引，避免120货位逐帧线性扫描
     #  @return 无
     def __post_init__(self) -> None:
         positionIndex: dict[str, MappingItem] = {}
         colorIndex: dict[tuple[int, ...], MappingItem] = {}
+        groupIndex: dict[str, list[MappingItem]] = {}
+        toolIndex: dict[str, MappingItem] = {}
         for item in self.items:
             positionIndex[item.position] = item
             ## 与旧线性查找一致：重复色码时保留首次命中项
             colorIndex.setdefault(item.colorCodes, item)
+            toolIndex[item.toolId] = item
+            if item.group:
+                groupIndex.setdefault(item.group, []).append(item)
         object.__setattr__(self, "_byPosition", positionIndex)
         object.__setattr__(self, "_byColorCodes", colorIndex)
+        object.__setattr__(
+            self, "_byGroup",
+            {group: tuple(items) for group, items in groupIndex.items()},
+        )
+        object.__setattr__(self, "_byToolId", toolIndex)
 
     ## @brief 按货位号查映射项
     #  @param position 货位号
@@ -75,6 +96,22 @@ class MappingTable:
         if len(colorCodes) != 5:
             return None
         return self._byColorCodes.get(colorCodes)
+
+    ## @brief 按互换组查该组所有映射项
+    #  @param group 互换组名
+    #  @return 组内映射项；无此组返回空元组
+    def byGroup(self, group: str) -> tuple[MappingItem, ...]:
+        if not group:
+            return ()
+        return self._byGroup.get(group, ())
+
+    ## @brief 按工具号查映射项
+    #  @param toolId 工具编号
+    #  @return 命中的映射项，未命中为 None
+    def byToolId(self, toolId: str) -> MappingItem | None:
+        if not toolId:
+            return None
+        return self._byToolId.get(toolId)
 
 
 ## @brief 从 XML 属性读取单个色号；先判有限（D-19）再确认整数与 0~5 范围
@@ -96,6 +133,8 @@ def parseCode(text: str, context: str) -> int:
     if float(int(value)) != value:
         raise EdgeError(ErrorCode.CONFIG, f"映射表色号非整数: {text} ({context})")
     code = int(value)
+    if code == WILDCARD_CODE:
+        return code
     if code < MIN_CODE or code > MAX_CODE:
         raise EdgeError(ErrorCode.CONFIG, f"映射表色号越界: {code} ({context})")
     return code
@@ -124,6 +163,17 @@ class MappingLoader:
             items.append(item)
         if not items:
             raise EdgeError(ErrorCode.CONFIG, "映射表没有数据项")
+        groupPrefixes: dict[str, tuple[int, ...]] = {}
+        for item in items:
+            if not item.group:
+                continue
+            prefix = tuple(item.colorCodes[:2])
+            if item.group in groupPrefixes and groupPrefixes[item.group] != prefix:
+                raise EdgeError(
+                    ErrorCode.CONFIG,
+                    f"互换组 {item.group} 前两位色码不一致，不能代表同一机组",
+                )
+            groupPrefixes[item.group] = prefix
         return MappingTable(tuple(items))
 
     ## @brief 读取并解析 XML 根节点
@@ -169,4 +219,7 @@ class MappingLoader:
                 f"映射表色号数量非法（应为 {CODE_COUNT} 个）: {position}",
             )
         codes = tuple(parseCode(part, position) for part in parts)
-        return MappingItem(position=position, toolId=toolId, colorCodes=codes)
+        group = element.get("group", "").strip()
+        return MappingItem(
+            position=position, toolId=toolId, colorCodes=codes, group=group,
+        )

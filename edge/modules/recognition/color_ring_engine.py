@@ -9,10 +9,12 @@ from time import monotonic
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from edge.exceptions import EdgeError, ErrorCode
+from edge.infra.color_code_constants import WILDCARD_CODE
 from edge.interfaces.i_camera import FrameImage
 from edge.interfaces.i_logger import ILogger
 from edge.interfaces.i_recognition_engine import DetectionItem, IRecognitionEngine
 from edge.modules.recognition.color_ring_decision import (
+    ALERT_LOW_CONFIDENCE,
     COLOR_ID_MAX,
     COLOR_ID_MIN,
     DEFAULT_CONFIDENCE_MIN,
@@ -23,9 +25,12 @@ from edge.modules.recognition.color_ring_decision import (
     buildRingAckItem,
     classifyRingCode,
 )
-from edge.modules.recognition.color_sampling import RingColorSample, sampleRingColor
+from edge.modules.recognition.color_sampling import (
+    RingColorSample,
+    sampleRectColor,
+    sampleRingColor,
+)
 from edge.modules.recognition.recognition_utils import (
-    ALERT_MISPLACED,
     ALERT_MISSING,
     ALERT_NONE,
     ALERT_UNKNOWN,
@@ -43,7 +48,7 @@ from edge.modules.recognition.recognition_utils import (
 
 if TYPE_CHECKING:
     from edge.infra.color_palette_loader import ColorPalette
-    from edge.infra.mapping_loader import MappingTable
+    from edge.infra.mapping_loader import MappingItem, MappingTable
     from edge.infra.ring_geometry_loader import (
         PositionGeometry,
         RingGeometry,
@@ -127,6 +132,7 @@ class RingColorException(NamedTuple):
     sMax: int
     vMin: int
     vMax: int
+    toolId: str = ""
 
     ## @brief 判断HSV中值是否命中该例外规则
     #  @param hsv HSV中值
@@ -141,9 +147,10 @@ class RingColorException(NamedTuple):
 
     ## @brief 例外规则的紧凑日志文本
     def text(self) -> str:
+        toolText: str = f" tool={self.toolId}" if self.toolId else ""
         return (
             f"H{self.hMin}-{self.hMax} S{self.sMin}-{self.sMax} "
-            f"V{self.vMin}-{self.vMax}"
+            f"V{self.vMin}-{self.vMax}{toolText}"
         )
 
 
@@ -244,6 +251,12 @@ class ColorRingEngine(IRecognitionEngine):
         self._geometry: RingGeometry | None = None
         self._mapping: MappingTable | None = None
         self._colorExceptions: dict[str, tuple[RingColorException, ...]] = {}
+        self._colorExceptionsByRing: dict[
+            tuple[str, int], tuple[RingColorException, ...]
+        ] = {}
+        self._colorExceptionsByToolRing: dict[
+            tuple[str, str, int], tuple[RingColorException, ...]
+        ] = {}
         self._loaded: bool = False
         self._imageLibraries: tuple[Any, Any] | None = None
 
@@ -282,6 +295,10 @@ class ColorRingEngine(IRecognitionEngine):
         self._geometry = geometry
         self._mapping = mapping
         self._colorExceptions = exceptions
+        self._colorExceptionsByRing = self._buildColorExceptionIndexes(exceptions)
+        self._colorExceptionsByToolRing = self._buildColorExceptionToolIndexes(
+            exceptions,
+        )
         self._loaded = True
         ## 启动期预热图像库，避免10个worker首次识别时并发导入
         self._loadImageLibraries()
@@ -324,15 +341,43 @@ class ColorRingEngine(IRecognitionEngine):
                     ErrorCode.CONFIG,
                     f"颜色例外规则区间非法: position={position} ring={ringIndex}",
                 )
+            toolId = str(node.get("toolId", "")).strip()
             buckets[position].append(RingColorException(
                 position, ringIndex, colorCode,
                 hMin, hMax, sMin, sMax, vMin, vMax,
+                toolId,
             ))
         result = {
             position: tuple(rules) for position, rules in buckets.items()
         }
         self._logInfo(f"颜色例外配置装载完成: {sum(len(x) for x in result.values())}条")
         return result
+
+    ## @brief 建立(货位,环号)白名单索引
+    #  @param exceptions 货位级白名单表
+    #  @return 以(货位,环号)为键的规则表
+    def _buildColorExceptionIndexes(
+        self, exceptions: dict[str, tuple[RingColorException, ...]],
+    ) -> dict[tuple[str, int], tuple[RingColorException, ...]]:
+        buckets: dict[tuple[str, int], list[RingColorException]] = defaultdict(list)
+        for position, rules in exceptions.items():
+            for rule in rules:
+                buckets[(position, rule.ringIndex)].append(rule)
+        return {key: tuple(rules) for key, rules in buckets.items()}
+
+    ## @brief 建立(货位,工具号,环号)白名单索引
+    #  @param exceptions 货位级白名单表
+    #  @return 以(货位,工具号,环号)为键的规则表；legacy规则不进入该索引
+    def _buildColorExceptionToolIndexes(
+        self, exceptions: dict[str, tuple[RingColorException, ...]],
+    ) -> dict[tuple[str, str, int], tuple[RingColorException, ...]]:
+        buckets: dict[tuple[str, str, int], list[RingColorException]] = defaultdict(list)
+        for position, rules in exceptions.items():
+            for rule in rules:
+                if not rule.toolId:
+                    continue
+                buckets[(position, rule.toolId, rule.ringIndex)].append(rule)
+        return {key: tuple(rules) for key, rules in buckets.items()}
 
     ## @brief 解析颜色例外规则整数字段
     #  @param raw 原始文本
@@ -390,13 +435,28 @@ class ColorRingEngine(IRecognitionEngine):
                     ErrorCode.CONFIG,
                     f"三表强一致校验失败：货位 {position} 在映射表中缺失",
                 )
-            if mappingCodes[position] != geometryCodes[position]:
-                raise EdgeError(
-                    ErrorCode.CONFIG,
-                    f"三表强一致校验失败：货位 {position} 色号不一致，"
-                    f"geometry={geometryCodes[position]} "
-                    f"mapping={mappingCodes[position]}",
-                )
+            if mappingCodes[position] == geometryCodes[position]:
+                continue
+            if all(
+                expectedCode == WILDCARD_CODE
+                or expectedCode == geometryCodes[position][index]
+                for index, expectedCode in enumerate(mappingCodes[position])
+                if index < len(geometryCodes[position])
+            ) and len(mappingCodes[position]) == len(geometryCodes[position]):
+                continue
+            mappingItem = mapping.byPosition(position)
+            if mappingItem is not None and mappingItem.group:
+                allowed = {
+                    item.colorCodes for item in mapping.byGroup(mappingItem.group)
+                }
+                if geometryCodes[position] in allowed:
+                    continue
+            raise EdgeError(
+                ErrorCode.CONFIG,
+                f"三表强一致校验失败：货位 {position} 色号不一致，"
+                f"geometry={geometryCodes[position]} "
+                f"mapping={mappingCodes[position]}",
+            )
         for position in mappingCodes:
             if position not in geometryCodes:
                 raise EdgeError(
@@ -685,6 +745,17 @@ class ColorRingEngine(IRecognitionEngine):
             scaleX, scaleY, int(width), int(height), hsv, numpy,
         )
 
+    ## @brief 统一构造单货位识别结果，避免判定分支重复拼装
+    def _detection(self, position: PositionGeometry, toolId: str,
+                   result: ClassifyResult, ringCodes: RingRead,
+                   expectedCodes: tuple[int, ...],
+                   box: tuple[float, float, float, float],
+                   evidence: RingSampleEvidence) -> RingDetection:
+        return RingDetection(
+            position.position, toolId, result,
+            ringCodes, expectedCodes, box, evidence,
+        )
+
     ## @brief 采样并判定单个货位；映射缺失时按 missing + 空 toolId 降级
     #  @param palette 调色板
     #  @param mapping 映射表
@@ -699,18 +770,27 @@ class ColorRingEngine(IRecognitionEngine):
         ringCodes, evidence = self._sampleRings(
             palette, frame, rings, collectEvidence,
         )
-        ringCodes = self._applyColorExceptions(frame, position, rings, ringCodes)
         item = mapping.byPosition(position.position)
         box = self._boxOfPosition(position, frame)
         if item is None:
-            return RingDetection(
-                position.position, "",
-                ClassifyResult(ALERT_MISSING, CONFIDENCE_MIN),
+            ringCodes = self._applyColorExceptions(
+                frame, position, rings, ringCodes,
+            )
+            return self._detection(
+                position, "", ClassifyResult(ALERT_MISSING, CONFIDENCE_MIN),
                 ringCodes, (), box, evidence,
             )
-        ## 期望色号以 mapping.colorCodes 为准（上位机下发业务权威）；两源不一致时记日志提示
         geometryCodes: tuple[int, ...] = tuple(
             ring.colorIndex for ring in rings
+        )
+        if item.group:
+            return self._recognizeInterchangeable(
+                frame, position, rings, item, mapping, ringCodes,
+                geometryCodes, box, evidence,
+            )
+        ringCodes = self._applyColorExceptions(
+            frame, position, rings, ringCodes, item.toolId,
+            expectedCodes=item.colorCodes,
         )
         if item.colorCodes != geometryCodes:
             self._logInfo(
@@ -721,26 +801,114 @@ class ColorRingEngine(IRecognitionEngine):
             ringCodes, item.colorCodes, DEFAULT_EMPTY_COLOR_ID,
             self._confidenceMin,
         )
-        ## 与上位机口径对齐：仅 none 用期望工具号；misplaced 用实际色码反查；
-        ## missing/low_confidence 不报具体工具号，避免上位机误判货位有工具。
+        ## 非group货位只允许本position的toolId；
+        ## 有效色码但不属于本position时，alert_type=misplaced，tool_id留空。
         toolId: str = ""
         if result.alertType == ALERT_NONE:
             toolId = item.toolId
-        elif result.alertType == ALERT_MISPLACED:
-            actualCodes: tuple[int, ...] = tuple(
-                code for code in ringCodes if isinstance(code, int)
+        return self._detection(
+            position, toolId, result, ringCodes, item.colorCodes, box, evidence,
+        )
+
+    ## @brief 互换组货位识别：先找组内工具候选，再按工具级白名单解歧
+    def _recognizeInterchangeable(self, frame: FrameContext,
+                                  position: PositionGeometry,
+                                  rings: tuple[RingSpec, ...] | list[RingSpec],
+                                  item: MappingItem, mapping: MappingTable,
+                                  rawCodes: RingRead,
+                                  geometryCodes: tuple[int, ...],
+                                  box: tuple[float, float, float, float],
+                                  evidence: RingSampleEvidence) -> RingDetection:
+        candidates = mapping.byGroup(item.group)
+        if any(
+            rawCodes[index] is None
+            and any(
+                candidate.colorCodes[index] != WILDCARD_CODE
+                for candidate in candidates
             )
-            actualItem = mapping.byColorCodes(actualCodes)
-            if actualItem is not None:
-                toolId = actualItem.toolId
-            else:
-                self._logInfo(
-                    f"货位 {position.position} 色环错放但无映射命中："
-                    f"actual={actualCodes}，tool_id 留空"
-                )
-        return RingDetection(
-            position.position, toolId, result,
-            ringCodes, item.colorCodes, box, evidence,
+            for index in range(RING_CODE_LENGTH)
+        ):
+            return self._detection(
+                position, "",
+                ClassifyResult(ALERT_LOW_CONFIDENCE, CONFIDENCE_MIN),
+                rawCodes, item.colorCodes, box, evidence,
+            )
+        resolved: list[tuple[MappingItem, RingRead, int]] = []
+        hsvCache: dict[int, tuple[int, int, int] | None] = {}
+        for candidate in candidates:
+            corrected = self._applyColorExceptions(
+                frame, position, rings, rawCodes, candidate.toolId, True,
+                hsvCache, expectedCodes=candidate.colorCodes,
+            )
+            diff = self._ringCodeDiff(corrected, candidate.colorCodes)
+            if diff <= 1:
+                resolved.append((candidate, corrected, diff))
+        exact = [entry for entry in resolved if entry[2] == 0]
+        if len(exact) == 1:
+            candidate, ringCodes, _diff = exact[ARRAY_FIRST_INDEX]
+            result = ClassifyResult(ALERT_NONE, CONFIDENCE_MAX)
+            self._logInfo(
+                f"货位 {position.position} 互换组命中：group={item.group} "
+                f"tool={candidate.toolId}/codes={candidate.colorCodes}"
+            )
+            return self._detection(
+                position, candidate.toolId, result,
+                ringCodes, candidate.colorCodes, box, evidence,
+            )
+        if len(exact) > 1:
+            self._logInfo(
+                f"货位 {position.position} 互换组多工具完全匹配，低置信不猜："
+                f"tools={[entry[0].toolId for entry in exact]}"
+            )
+            return self._detection(
+                position, "",
+                ClassifyResult(ALERT_LOW_CONFIDENCE, CONFIDENCE_MIN),
+                rawCodes, item.colorCodes, box, evidence,
+            )
+        near = [entry for entry in resolved if entry[2] == 1]
+        if len(near) == 1:
+            candidate, ringCodes, _diff = near[ARRAY_FIRST_INDEX]
+            result = ClassifyResult(ALERT_NONE, self._confidenceMin)
+            self._logInfo(
+                f"货位 {position.position} 互换组单环容错命中：group={item.group} "
+                f"tool={candidate.toolId}/codes={candidate.colorCodes}"
+            )
+            return self._detection(
+                position, candidate.toolId, result,
+                ringCodes, candidate.colorCodes, box, evidence,
+            )
+        if near:
+            self._logInfo(
+                f"货位 {position.position} 互换组候选冲突，低置信不猜："
+                f"tools={[entry[0].toolId for entry in near]}"
+            )
+            return self._detection(
+                position, "",
+                ClassifyResult(ALERT_LOW_CONFIDENCE, CONFIDENCE_MIN),
+                rawCodes, item.colorCodes, box, evidence,
+            )
+        result = classifyRingCode(
+            rawCodes, item.colorCodes, DEFAULT_EMPTY_COLOR_ID,
+            self._confidenceMin,
+        )
+        ## 互换组未命中组内任何候选时，不允许返回组外工具号。
+        toolId: str = ""
+        if item.colorCodes != geometryCodes:
+            self._logInfo(
+                f"货位 {position.position} 色号双源不一致：geometry={geometryCodes} "
+                f"mapping={item.colorCodes}，互换组按组内候选判定"
+            )
+        return self._detection(
+            position, toolId, result, rawCodes, item.colorCodes, box, evidence,
+        )
+
+    ## @brief 计算实际色码与期望色码不一致的环数；None按不一致计
+    def _ringCodeDiff(self, actual: RingRead,
+                      expected: tuple[int, ...]) -> int:
+        return sum(
+            1 for index in range(RING_CODE_LENGTH)
+            if expected[index] != WILDCARD_CODE
+            and (index >= len(actual) or actual[index] != expected[index])
         )
 
     ## @brief 对指定货位指定环应用HSV颜色例外；只改环色码，不直接改tool_id
@@ -748,20 +916,60 @@ class ColorRingEngine(IRecognitionEngine):
     #  @param position 货位几何
     #  @param rings 已按index排序的色环几何
     #  @param ringCodes 原始色环码
+    #  @param toolId 当前候选工具号
+    #  @param groupMode 是否互换组模式
+    #  @param hsvCache 本次识别共享的每环HSV中值缓存
+    #  @param expectedCodes 期望色；255位跳过例外
     #  @return 应用例外后的色环码
     def _applyColorExceptions(self, frame: FrameContext,
                               position: PositionGeometry,
                               rings: tuple[RingSpec, ...] | list[RingSpec],
-                              ringCodes: RingRead) -> RingRead:
-        rules = self._colorExceptions.get(position.position, ())
-        if not rules:
+                              ringCodes: RingRead,
+                              toolId: str = "",
+                              groupMode: bool = False,
+                              hsvCache: dict[int, tuple[int, int, int] | None]
+                              | None = None,
+                              expectedCodes: tuple[int, ...] | None = None) -> RingRead:
+        rulesByPosition = self._colorExceptions.get(position.position, ())
+        if not rulesByPosition:
             return ringCodes
         result = list(ringCodes)
+        cache: dict[int, tuple[int, int, int] | None] = (
+            {} if hsvCache is None else hsvCache
+        )
         for codeIndex, (ring, originalCode) in enumerate(zip(rings, result)):
+            if (
+                expectedCodes is not None
+                and codeIndex < len(expectedCodes)
+                and expectedCodes[codeIndex] == WILDCARD_CODE
+            ):
+                continue
+            if groupMode:
+                rules = self._colorExceptionsByToolRing.get(
+                    (position.position, toolId, ring.index),
+                )
+                if rules is None:
+                    rules = tuple(
+                        rule for rule in rulesByPosition
+                        if rule.toolId == toolId and rule.ringIndex == ring.index
+                    )
+            else:
+                rules = self._colorExceptionsByRing.get(
+                    (position.position, ring.index),
+                )
+                if rules is None:
+                    rules = tuple(
+                        rule for rule in rulesByPosition
+                        if rule.ringIndex == ring.index
+                    )
             for rule in rules:
-                if rule.ringIndex != ring.index or rule.colorCode == originalCode:
+                if not groupMode and rule.toolId and rule.toolId != toolId:
                     continue
-                hsv = self._medianHsvAtRing(frame, ring)
+                if rule.colorCode == originalCode:
+                    continue
+                if ring.index not in cache:
+                    cache[ring.index] = self._medianHsvAtRing(frame, ring)
+                hsv = cache[ring.index]
                 if hsv is None or not rule.matches(hsv):
                     continue
                 result[codeIndex] = rule.colorCode
@@ -787,6 +995,11 @@ class ColorRingEngine(IRecognitionEngine):
         codes: list[int | None] = []
         evidence: list[tuple[int, tuple[RingColorSample, ...]]] = []
         for ring in rings:
+            if ring.colorIndex == WILDCARD_CODE:
+                codes.append(WILDCARD_CODE)
+                if collectEvidence:
+                    evidence.append((ring.index, ()))
+                continue
             code, samples = self._sampleOneRing(
                 palette, frame, ring, collectEvidence,
             )
@@ -851,9 +1064,16 @@ class ColorRingEngine(IRecognitionEngine):
             self._ringCoreRatio, self._confidenceMin, self._validRatioMin,
             self._matchPolicy,
         )
-        evidence = (first, second) if collectEvidence else ()
-        if first.total == 0 and second.total == 0:
+        third = sampleRectColor(
+            frame.hsv, cx, cy, palette.colors,
+            self._confidenceMin, self._validRatioMin,
+            self._matchPolicy,
+        )
+        evidence = (first, second, third) if collectEvidence else ()
+        if first.total == 0 and second.total == 0 and third.total == 0:
             return None, evidence
+        if third.code is not None:
+            return third.code, evidence
         return (
             second.code if second.code is not None else DEFAULT_EMPTY_COLOR_ID,
             evidence,
