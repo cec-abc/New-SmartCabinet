@@ -194,6 +194,18 @@ class RingDetection(NamedTuple):
     sampleEvidence: RingSampleEvidence = ()
 
 
+## @brief 判断实际色码是否匹配期望色码；期望为255的位置不参与比较
+#  @param expected 期望色码
+#  @param actual 实际色码
+#  @return 长度一致且所有非255位相等时返回True
+def _colorCodesMatchWildcard(expected: tuple[int, ...],
+                             actual: tuple[int, ...]) -> bool:
+    return len(expected) == len(actual) and all(
+        expectedCode == WILDCARD_CODE or expectedCode == actual[index]
+        for index, expectedCode in enumerate(expected)
+    )
+
+
 ## @brief 色环识别引擎；普通构造可 new，不提供单例
 class ColorRingEngine(IRecognitionEngine):
     ## @brief 构造引擎
@@ -437,19 +449,17 @@ class ColorRingEngine(IRecognitionEngine):
                 )
             if mappingCodes[position] == geometryCodes[position]:
                 continue
-            if all(
-                expectedCode == WILDCARD_CODE
-                or expectedCode == geometryCodes[position][index]
-                for index, expectedCode in enumerate(mappingCodes[position])
-                if index < len(geometryCodes[position])
-            ) and len(mappingCodes[position]) == len(geometryCodes[position]):
+            if _colorCodesMatchWildcard(
+                mappingCodes[position], geometryCodes[position],
+            ):
                 continue
             mappingItem = mapping.byPosition(position)
             if mappingItem is not None and mappingItem.group:
-                allowed = {
-                    item.colorCodes for item in mapping.byGroup(mappingItem.group)
-                }
-                if geometryCodes[position] in allowed:
+                allowed = tuple(item.colorCodes for item in mapping.byGroup(mappingItem.group))
+                if any(
+                    _colorCodesMatchWildcard(candidate, geometryCodes[position])
+                    for candidate in allowed
+                ):
                     continue
             raise EdgeError(
                 ErrorCode.CONFIG,
