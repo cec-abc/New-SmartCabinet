@@ -35,6 +35,10 @@ DAY_FORMAT: str = "%Y%m%d"
 LINE_BREAK: str = "\n"
 ## @brief 队列无界容量
 UNBOUNDED_QUEUE_SIZE: int = 0
+## @brief 保留全部历史日志；磁盘空间不足时是否清理由单独阈值控制
+DEFAULT_RETAIN_ALL_LOGS: bool = True
+## @brief 默认历史日志数量上限；0表示不按数量清理
+DEFAULT_MAX_RETAINED_FILES: int = 0
 ## @brief 日志模块名
 MODULE_NAME: str = "LogManager"
 
@@ -99,9 +103,11 @@ class LogFileWriter:
     #  @param logDir 日志目录
     #  @param prefix 文件名前缀，即日志类型
     #  @param maxFileSize 单文件字节上限，构造注入
-    #  @param diskFreeThreshold 磁盘剩余比例阈值，构造注入
+    #  @param diskFreeThreshold 磁盘剩余比例低于该值时才清理历史日志
     #  @param day 初始日期标签
     #  @param diskFreeRatio 磁盘剩余比例提供器
+    #  @param retainAll 是否保留全部历史日志；开启后只按磁盘阈值清理
+    #  @param maxRetainedFiles 历史日志数量上限；0表示不按数量清理
     #  @return 无
     #  @raises EdgeError 日志文件不可打开（CONFIG）
     def __init__(
@@ -112,6 +118,8 @@ class LogFileWriter:
         diskFreeThreshold: float,
         day: str,
         diskFreeRatio: Callable[[], float],
+        retainAll: bool = DEFAULT_RETAIN_ALL_LOGS,
+        maxRetainedFiles: int = DEFAULT_MAX_RETAINED_FILES,
     ) -> None:
         ## @brief 日志目录
         self._logDir: Path = logDir
@@ -123,6 +131,10 @@ class LogFileWriter:
         self._diskFreeThreshold: float = diskFreeThreshold
         ## @brief 磁盘剩余比例提供器
         self._diskFreeRatio: Callable[[], float] = diskFreeRatio
+        ## @brief 是否保留全部历史日志；开启后仅磁盘不足时清理
+        self._retainAll: bool = retainAll
+        ## @brief 历史日志数量上限；0表示不按数量清理
+        self._maxRetainedFiles: int = max(0, maxRetainedFiles)
         ## @brief 当前文件流水号；每个进程启动时取同日同前缀下一个未用序号
         self._sequence: int = self.nextSequence(day)
         ## @brief 当前文件日期标签
@@ -198,22 +210,29 @@ class LogFileWriter:
         self._currentPath = self.buildPath(day)
         self._handle = self.openHandle(self._currentPath)
 
-    ## @brief 磁盘剩余比例低于阈值时删除最旧的历史文件
+    ## @brief 按保留策略清理历史日志
     #  @return 无
+    #  @note 保留全部开启时绝不删除；关闭后才按数量上限或磁盘剩余阈值清理
     def purgeOldFiles(self) -> None:
-        if self._diskFreeRatio() >= self._diskFreeThreshold:
+        if self._retainAll:
             return
-        for candidate in sorted(self._logDir.glob(f"{self._prefix}_*.log")):
-            if candidate == self._currentPath:
-                continue
+        candidates = sorted(
+            path for path in self._logDir.glob(f"{self._prefix}_*.log")
+            if path != self._currentPath
+        )
+        while candidates:
+            if self._maxRetainedFiles > 0:
+                if len(candidates) <= self._maxRetainedFiles:
+                    return
+            elif self._diskFreeRatio() >= self._diskFreeThreshold:
+                return
+            candidate = candidates.pop(0)
             try:
                 candidate.unlink()
             except OSError:
                 ## 历史文件删除失败不影响当前写入
                 continue
             self._removedCount += 1
-            if self._diskFreeRatio() >= self._diskFreeThreshold:
-                break
 
     ## @brief 关闭当前句柄；已经关掉的句柄不再重复关闭
     #  @return 无
@@ -233,6 +252,8 @@ class LogExecutor(BaseThread):
     #  @param queuePollSec 队列 take 超时秒数，构造注入
     #  @param clock 时间提供器
     #  @param diskFreeRatio 磁盘剩余比例提供器
+    #  @param retainAll 是否保留全部历史日志
+    #  @param maxRetainedFiles 历史日志数量上限；0表示不按数量清理
     #  @return 无
     def __init__(
         self,
@@ -244,6 +265,8 @@ class LogExecutor(BaseThread):
         queuePollSec: float,
         clock: Callable[[], datetime],
         diskFreeRatio: Callable[[], float],
+        retainAll: bool = DEFAULT_RETAIN_ALL_LOGS,
+        maxRetainedFiles: int = DEFAULT_MAX_RETAINED_FILES,
     ) -> None:
         super().__init__(name="LogExecutor")
         ## @brief 唯一阻塞队列
@@ -260,7 +283,8 @@ class LogExecutor(BaseThread):
         ## @brief 类型到 Writer 的映射
         self._writers: dict[str, LogFileWriter] = {
             prefix: LogFileWriter(
-                logDir, prefix, maxFileSize, diskFreeThreshold, day, diskFreeRatio
+                logDir, prefix, maxFileSize, diskFreeThreshold, day, diskFreeRatio,
+                retainAll, maxRetainedFiles,
             )
             for prefix in prefixes
         }
@@ -325,6 +349,8 @@ class LogManager(ILogger):
     #  @param queuePollSec 队列 take 超时秒数
     #  @param clock 时间提供器，便于测试跨天
     #  @param diskFreeRatio 磁盘剩余比例提供器
+    #  @param retainAll 是否保留全部历史日志
+    #  @param maxRetainedFiles 历史日志数量上限；0表示不按数量清理
     #  @param maxQueueSize 队列容量，0 表示无界
     #  @return 无
     #  @raises EdgeError 日志目录不可创建（CONFIG）
@@ -337,6 +363,8 @@ class LogManager(ILogger):
         queuePollSec: float,
         clock: Callable[[], datetime] | None = None,
         diskFreeRatio: Callable[[], float] | None = None,
+        retainAll: bool = DEFAULT_RETAIN_ALL_LOGS,
+        maxRetainedFiles: int = DEFAULT_MAX_RETAINED_FILES,
         maxQueueSize: int = UNBOUNDED_QUEUE_SIZE,
     ) -> None:
         super().__init__()
@@ -367,6 +395,8 @@ class LogManager(ILogger):
             queuePollSec,
             self._clock,
             ratioProvider,
+            retainAll,
+            maxRetainedFiles,
         )
         ## @brief 停机锁
         self._stopLock: Lock = Lock()
@@ -381,6 +411,8 @@ class LogManager(ILogger):
     #  @param queuePollSec 队列 take 超时秒数
     #  @param clock 时间提供器
     #  @param diskFreeRatio 磁盘剩余比例提供器
+    #  @param retainAll 是否保留全部历史日志
+    #  @param maxRetainedFiles 历史日志数量上限；0表示不按数量清理
     #  @param maxQueueSize 队列容量
     #  @return 单例
     @classmethod
@@ -393,6 +425,8 @@ class LogManager(ILogger):
         queuePollSec: float,
         clock: Callable[[], datetime] | None = None,
         diskFreeRatio: Callable[[], float] | None = None,
+        retainAll: bool = DEFAULT_RETAIN_ALL_LOGS,
+        maxRetainedFiles: int = DEFAULT_MAX_RETAINED_FILES,
         maxQueueSize: int = UNBOUNDED_QUEUE_SIZE,
     ) -> LogManager:
         shared = cls._sharedInstance
@@ -408,6 +442,8 @@ class LogManager(ILogger):
                         queuePollSec,
                         clock,
                         diskFreeRatio,
+                        retainAll,
+                        maxRetainedFiles,
                         maxQueueSize,
                     )
                     cls._sharedInstance = shared

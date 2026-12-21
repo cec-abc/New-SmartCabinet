@@ -79,6 +79,8 @@ def makeManager(
     maxFileSize: int = TEST_MAX_FILE_SIZE,
     clock: Callable[[], datetime] | None = None,
     diskFreeRatio: Callable[[], float] | None = None,
+    retainAll: bool = True,
+    maxRetainedFiles: int = 0,
 ) -> LogManager:
     return LogManager(
         str(logDir),
@@ -88,6 +90,8 @@ def makeManager(
         TEST_POLL_SEC,
         clock,
         diskFreeRatio if diskFreeRatio is not None else plentifulDisk,
+        retainAll,
+        maxRetainedFiles,
     )
 
 
@@ -277,7 +281,9 @@ def testDiskCleanupRemovesOldestFile(tmp_path: Path) -> None:
         return 0.1 if ratioCalls["count"] == 1 else 0.9
 
     clock = MutableClock(DAY_ONE)
-    manager = makeManager(logDir, clock=clock.now, diskFreeRatio=readRatio)
+    manager = makeManager(
+        logDir, clock=clock.now, diskFreeRatio=readRatio, retainAll=False,
+    )
     clock.current = DAY_TWO
     manager.info("Biz", "trigger-roll")
     manager.stop()
@@ -288,6 +294,23 @@ def testDiskCleanupRemovesOldestFile(tmp_path: Path) -> None:
     ## 清理改到 writeLine 每次写入检查：trigger-roll 写入检查 2 次（0.1 删除、0.9 停止），
     ## 停机统计写入再检查 1 次（0.9 立即返回），合计 3 次
     assert ratioCalls["count"] == 3
+
+
+# 现场要求：开启保留全部时，磁盘比例低也不得删除历史日志
+def testRetainAllKeepsHistoryWhenDiskLow(tmp_path: Path) -> None:
+    logDir = tmp_path / "logs"
+    logDir.mkdir()
+    day = DAY_ONE.strftime("%Y%m%d")
+    old = logDir / "ALL_20260101_0001.log"
+    old.write_text("old\n", encoding="utf-8")
+    writer = LogFileWriter(
+        logDir, TYPE_ALL, TEST_MAX_FILE_SIZE, TEST_DISK_THRESHOLD, day,
+        lambda: 0.0, retainAll=True,
+    )
+    writer.writeLine(buildRecord(TYPE_INFO, "Biz", "keep", DAY_ONE), day)
+    assert old.exists() is True
+    assert writer._removedCount == 0
+    writer.closeHandle()
 
 
 # 对应验收项 c2-2：不滚动时余量低也能删除最旧文件、保留当前文件
@@ -306,7 +329,8 @@ def testDiskCleanupWithoutRoll(tmp_path: Path) -> None:
         return 0.1 if ratioCalls["count"] == 1 else 0.9
 
     writer = LogFileWriter(
-        logDir, TYPE_ALL, TEST_MAX_FILE_SIZE, TEST_DISK_THRESHOLD, day, readRatio
+        logDir, TYPE_ALL, TEST_MAX_FILE_SIZE, TEST_DISK_THRESHOLD, day, readRatio,
+        retainAll=False,
     )
     current = writer._currentPath
     ## 同一天且未超上限，writeLine 不触发滚动，但仍应在写入时清理磁盘

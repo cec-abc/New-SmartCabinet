@@ -860,6 +860,14 @@ def zeroUsage() -> float:
 
 ## @brief 磁盘占用缓存有效期秒；滚动删除每轮多次读取，节流避免高频系统调用
 DISK_USAGE_CACHE_TTL_SEC: float = 5.0
+## @brief 是否保留全部历史日志配置键
+LOG_RETAIN_ALL_KEY: str = "log_retain_all"
+## @brief 是否保留全部历史日志缺省值
+DEFAULT_LOG_RETAIN_ALL: bool = True
+## @brief 历史日志数量上限配置键；0表示不按数量清理
+LOG_MAX_RETAINED_FILES_KEY: str = "log_max_retained_files"
+## @brief 历史日志数量上限缺省值
+DEFAULT_LOG_MAX_RETAINED_FILES: int = 0
 
 
 ## @brief 真实磁盘占用比例提供器；按各保存目录所在磁盘的已用比例取最大值
@@ -895,6 +903,17 @@ def diskUsageRatio(dirs: Sequence[str],
         return cachedRatio
 
     return readUsage
+
+
+## @brief 真实磁盘剩余比例提供器；按各保存目录所在磁盘的最低剩余比例取值
+#  @param dirs 保存目录列表，取其中所在磁盘的最低剩余比例
+#  @param cacheTtlSec 缓存有效期秒，期内复用上次的剩余比例
+#  @return 0.0~1.0 的剩余比例；目录不可用时按 1.0 处理，不触发日志清理
+def diskFreeRatio(dirs: Sequence[str],
+                  cacheTtlSec: float = DISK_USAGE_CACHE_TTL_SEC) -> Callable[[], float]:
+    def readFree() -> float:
+        return max(0.0, 1.0 - diskUsageRatio(dirs, cacheTtlSec)())
+    return readFree
 
 
 ## @brief 落盘文件名序号的补零位数
@@ -1466,6 +1485,14 @@ def buildInfrastructure(config: IConfig, layout: CaptureLayout) -> Infrastructur
         readInt(config, "log", "mode"),
         readFloat(config, "log", "disk_free_threshold"),
         readFloat(config, "log", "queue_poll_sec"),
+        diskFreeRatio=diskFreeRatio(layout.captureDirs + layout.recognitionDirs),
+        retainAll=flagEnabled(config.get(
+            "log", LOG_RETAIN_ALL_KEY, default=DEFAULT_LOG_RETAIN_ALL,
+        )),
+        maxRetainedFiles=readInt(
+            config, "log", LOG_MAX_RETAINED_FILES_KEY,
+            default=DEFAULT_LOG_MAX_RETAINED_FILES,
+        ),
     )
     socket: ISocket = TcpSocket(
         str(config.get("tcp", "host")),
