@@ -41,9 +41,13 @@ ALERT_UNKNOWN: str = "unknown"
 ALERT_MISPLACED: str = "misplaced"
 ## @brief 告警类型：登记工具缺失
 ALERT_MISSING: str = "missing"
-## @brief 协议认可的告警类型五值全集
+## @brief 内部诊断告警类型全集；仍保留五值供识别层与测试使用
 ALERT_TYPE_VALUES: frozenset[str] = frozenset({
     ALERT_NONE, ALERT_LOW_CONFIDENCE, ALERT_UNKNOWN, ALERT_MISPLACED, ALERT_MISSING,
+})
+## @brief TCP对外告警类型三值全集；低置信与未知统一并入misplaced
+WIRE_ALERT_TYPE_VALUES: frozenset[str] = frozenset({
+    ALERT_NONE, ALERT_MISPLACED, ALERT_MISSING,
 })
 ## @brief 置信度下限，与上位机判据一致
 CONFIDENCE_MIN: float = 0.0
@@ -51,6 +55,17 @@ CONFIDENCE_MIN: float = 0.0
 CONFIDENCE_MAX: float = 1.0
 ## @brief 协议条目
 AckItem = dict[str, object]
+
+
+## @brief 把内部告警类型归一为TCP对外三值
+#  @param alertType 内部告警类型
+#  @return none / misplaced / missing
+def wireAlertType(alertType: str) -> str:
+    if alertType in (ALERT_LOW_CONFIDENCE, ALERT_UNKNOWN):
+        return ALERT_MISPLACED
+    if alertType in WIRE_ALERT_TYPE_VALUES:
+        return alertType
+    return ALERT_MISPLACED
 
 
 ## @brief 按协议拼出恰好四个键的识别条目

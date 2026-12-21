@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import os
 import re
-import shutil
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
@@ -30,7 +29,9 @@ if str(REPOSITORY_ROOT) not in sys.path:
     sys.path.insert(0, str(REPOSITORY_ROOT))
 
 from edge.exceptions import EdgeError, ErrorCode  # noqa: E402
+from edge.infra.color_code_constants import WILDCARD_CODE  # noqa: E402
 from edge.infra.mapping_loader import MappingItem, MappingLoader  # noqa: E402
+from edge.infra.mapping_loader import normalizePosition as normalizeMappingPosition  # noqa: E402
 from edge.infra.ring_geometry_loader import RingGeometryLoader  # noqa: E402
 
 ## @brief 仓库根相对默认映射表的目录
@@ -48,8 +49,6 @@ XML_ENCODING: str = "UTF-8"
 XML_INDENT: str = "  "
 ## @brief 临时文件后缀
 TEMPORARY_FILE_SUFFIX: str = ".tmp"
-## @brief 备份文件后缀
-BACKUP_FILE_SUFFIX: str = ".bak"
 
 ## @brief 环布局版本（与生产装载器契约一致）
 RING_LAYOUT_VERSION: str = "1.0"
@@ -175,7 +174,7 @@ def parseArguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="只打印统计信息，不写盘、不备份",
+        help="只打印统计信息，不写盘",
     )
     return parser.parse_args(argv)
 
@@ -206,15 +205,7 @@ def loadMappingItems(mappingPath: Path) -> list[MappingItem]:
 #  @return 去前缀后的货位号
 #  @raises EdgeError 格式非法时抛出，code=CONFIG
 def normalizePosition(position: str) -> str:
-    normalized = position.strip()
-    if normalized.startswith(POSITION_PREFIX):
-        normalized = normalized[len(POSITION_PREFIX):]
-    if POSITION_PATTERN.fullmatch(normalized) is None:
-        raise EdgeError(
-            ErrorCode.CONFIG,
-            f"货位号格式非法: {position}，应为 01-01（可带 A- 前缀）",
-        )
-    return normalized
+    return normalizeMappingPosition(position)
 
 
 ## @brief 从货位号提取层号与货位序号
@@ -281,6 +272,8 @@ def buildSkeletonGeometry(
                 f"映射项色号数量非法（应为 {RING_COUNT} 个）: {normalizedPosition}",
             )
         for colorCode in mappingItem.colorCodes:
+            if colorCode == WILDCARD_CODE:
+                continue
             if colorCode < COLOR_CODE_MIN or colorCode > COLOR_CODE_MAX:
                 raise EdgeError(
                     ErrorCode.CONFIG,
@@ -380,27 +373,19 @@ def validateSerializedXml(xmlText: str) -> ET.Element:
         raise EdgeError(ErrorCode.CONFIG, f"生成 XML 解析失败: {error}") from error
 
 
-## @brief 备份原文件、原子写盘并用生产 loader 自检，失败时回滚
+## @brief 原子写盘并用生产 loader 自检，不生成.bak备份
 #  @param root 环布局根元素
 #  @param outputPath 输出 geometry.xml 路径
 #  @return 无
-#  @raises EdgeError 备份、写盘、自检或回滚失败时抛出，code=CONFIG
+#  @raises EdgeError 写盘或自检失败时抛出，code=CONFIG
+#  @note 先让临时文件通过生产loader自检，再原子替换正式文件；失败只删临时文件，
+#        正式文件保持原样，因此不需要备份文件。
 def writeSkeleton(root: ET.Element, outputPath: Path) -> None:
     xmlText = formatGeometryXml(root)
     validateSerializedXml(xmlText)
     outputPath.parent.mkdir(parents=True, exist_ok=True)
-    backupPath = outputPath.with_suffix(outputPath.suffix + BACKUP_FILE_SUFFIX)
-    hasBackup = outputPath.exists()
-    if hasBackup:
-        try:
-            shutil.copy2(outputPath, backupPath)
-        except OSError as error:
-            raise EdgeError(
-                ErrorCode.CONFIG, f"geometry.xml 备份失败: {error}",
-            ) from error
 
     temporaryPath: Path | None = None
-    rollbackError: OSError | None = None
     try:
         with tempfile.NamedTemporaryFile(
             mode="w",
@@ -415,26 +400,12 @@ def writeSkeleton(root: ET.Element, outputPath: Path) -> None:
             temporaryFile.write(xmlText)
             temporaryFile.flush()
             os.fsync(temporaryFile.fileno())
+        RingGeometryLoader().load(str(temporaryPath))
         os.replace(temporaryPath, outputPath)
         temporaryPath = None
-        RingGeometryLoader().load(str(outputPath))
     except Exception as error:
         if temporaryPath is not None:
             temporaryPath.unlink(missing_ok=True)
-        if hasBackup:
-            try:
-                shutil.copy2(backupPath, outputPath)
-            except OSError as restoreError:
-                rollbackError = restoreError
-        else:
-            try:
-                outputPath.unlink(missing_ok=True)
-            except OSError as restoreError:
-                rollbackError = restoreError
-        if rollbackError is not None:
-            raise EdgeError(
-                ErrorCode.CONFIG, f"geometry.xml 回滚失败: {rollbackError}",
-            ) from rollbackError
         if isinstance(error, EdgeError):
             raise
         raise EdgeError(

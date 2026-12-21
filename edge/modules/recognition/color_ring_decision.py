@@ -15,6 +15,7 @@ from edge.modules.recognition.recognition_utils import (
     CONFIDENCE_MIN,
     AckItem,
     buildAckItem,
+    wireAlertType,
 )
 
 ## @file edge/modules/recognition/color_ring_decision.py
@@ -116,4 +117,4 @@ def classifyRingCode(actual: RingRead, expected: tuple[int, ...],
 #  @param result 色环判定结果
 #  @return 恰好四个键的协议条目
 def buildRingAckItem(position: str, toolId: str, result: ClassifyResult) -> AckItem:
-    return buildAckItem(position, toolId, result.confidence, result.alertType)
+    return buildAckItem(position, toolId, result.confidence, wireAlertType(result.alertType))

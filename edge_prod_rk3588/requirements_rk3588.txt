@@ -1,0 +1,10 @@
+# RK3588 / 麒麟 V10 SP1，Python 3.9+
+# 优先使用系统 APT 包，避免 aarch64 下 pip 源码编译失败：
+#   sudo apt install python3-numpy python3-opencv
+# 若使用 venv，必须带系统站点包：
+#   python3 -m venv --system-site-packages .venv
+#
+# 下列版本是经过 x86 验证的 pip 备选；aarch64 安装失败时改用上面的 APT 方案。
+numpy>=1.21,<2.0
+opencv-python-headless>=4.5,<5
+typing_extensions>=4.0

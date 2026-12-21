@@ -33,7 +33,7 @@ def _paletteXml(hMinFirst: str = "0", skipColorId: int | None = None,
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<colorPalette version="1.0" colorSpace="HSV" hRange="0-179">',
     ]
-    for colorId in range(10):
+    for colorId in range(6):
         if colorId == skipColorId:
             continue
         hMin = hMinFirst if colorId == 0 else "0"
@@ -58,7 +58,10 @@ def _geometryXml(positionId: str = "01-01", firstCx: str = "80",
     for index in range(1, ringCount + 1):
         ringIndex = 1 if duplicateRingIndex and index == 2 else index
         cx = firstCx if index == 1 else str(80 + index * 10)
-        rings.append(f'<ring index="{ringIndex}" cx="{cx}" cy="80" radius="6"/>')
+        rings.append(
+            f'<ring index="{ringIndex}" cx="{cx}" cy="80" radius="6" '
+            f'color_Index="{ringIndex - 1}"/>'
+        )
     return (
         '<?xml version="1.0" encoding="UTF-8"?>'
         '<ringLayout version="1.0" referenceWidth="640" referenceHeight="480">'
@@ -115,16 +118,16 @@ def _colors() -> dict[int, ColorEntry]:
     return colors
 
 
-# 对应验收项 e1-1：ColorPaletteLoader 从生产 XML 读出 0~9 十色与 10 号空位色
+# 对应验收项 e1-1：ColorPaletteLoader 从生产 XML 读出 0~5 六色与 10 号空位色
 def testPaletteLoaderLoadsTenColorsAndReserved() -> None:
     palette = ColorPaletteLoader().load(str(CONFIG_DIR / "color_palette.xml"))
     assert palette.version == "1.0"
     assert palette.colorSpace == "HSV"
-    assert len(palette.colors) == 10
-    assert tuple(spec.id for spec in palette.colors) == tuple(range(10))
+    assert len(palette.colors) == 6
+    assert tuple(spec.id for spec in palette.colors) == tuple(range(6))
     assert palette.reservedId == 10
-    assert palette.colorOf(0, 255, 255) == 0
-    assert palette.colorOf(0, 0, 0) == 7
+    assert palette.colorOf(5, 255, 255) == 0   # 红色区间 H[0,9]
+    assert palette.colorOf(90, 10, 220) is None  # 6色无白色：低饱和像素返回 None
     assert palette.is10(10) is True
     assert palette.is10(0) is False
 
@@ -155,7 +158,7 @@ def testMappingLoaderLoadsItemsAndFindsByPosition() -> None:
     first = mapping.byPosition("01-01")
     assert first is not None
     assert first.toolId == "C01-T0007"
-    assert first.colorCodes == (0, 1, 0, 0, 5)
+    assert first.colorCodes == (0, 1, 0, 0, 6)
     assert mapping.byPosition("99-99") is None
 
 

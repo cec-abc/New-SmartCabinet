@@ -103,7 +103,7 @@ def testInferenceCalledOnceRegardlessOfRoiRows() -> None:
     worker = RecognitionWorker(
         1, "req-once", "", engine, logger,
         lambda wid, ack, rid: None, lambda wid, err: None,
-        {}, {}, {}, 3.0, timeoutRunner, lambda d, i: (fakeFrame, fakeFrame),
+        {}, {}, 3.0, timeoutRunner, lambda d, i: (fakeFrame, fakeFrame),
         roiBindingRows=rows, stitcher=stitcher, frames=(fakeFrame, fakeFrame),
     )
     items = worker.runTableRecognition()

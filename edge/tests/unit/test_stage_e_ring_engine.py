@@ -11,8 +11,12 @@ from typing import Any, cast
 import pytest
 
 from edge.exceptions import EdgeError, ErrorCode
-from edge.infra.ring_geometry_loader import RingGeometry
-from edge.modules.recognition.color_ring_engine import ColorRingEngine
+from edge.infra.ring_geometry_loader import RingGeometry, RingSpec
+from edge.modules.recognition.color_ring_decision import DEFAULT_EMPTY_COLOR_ID
+from edge.modules.recognition.color_ring_engine import (
+    ColorRingEngine,
+    FrameContext,
+)
 from edge.modules.recognition.recognition_utils import ALERT_NONE
 
 ## @brief 工作区根下的生产配置目录，作为临时三表的复制来源
@@ -31,16 +35,17 @@ def _tables(tmpPath: Path, firstCodes: str | None = None) -> str:
     if firstCodes is not None:
         mappingPath = tmpPath / "mapping.xml"
         text = mappingPath.read_text(encoding="utf-8")
-        text = text.replace('colorCodes="0,1,0,0,5"', f'colorCodes="{firstCodes}"')
+        text = text.replace('colorCodes="0,1,0,0,6"', f'colorCodes="{firstCodes}"')
         mappingPath.write_text(text, encoding="utf-8")
     return str(tmpPath)
 
 
-## @brief 生成 640x480 纯红 BGR 帧并编码为 JPEG 字节
+## @brief 生成 640x480 红色帧（HSV H=5 落在 0 号红 H[0,9] 区间）并编码为 JPEG 字节
 def _redJpeg() -> bytes:
-    frame = np.zeros((480, 640, 3), dtype=np.uint8)
-    frame[:, :] = (0, 0, 255)
-    buffer = cv2.imencode(".jpg", frame)[1]
+    hsv = np.zeros((480, 640, 3), dtype=np.uint8)
+    hsv[:, :] = (5, 255, 255)
+    frame = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+    buffer = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 100])[1]
     assert len(buffer) > 0
     return bytes(buffer.tobytes())
 
@@ -54,7 +59,7 @@ def testLoadModelAcceptsThreeTempXmlTables(tmp_path: Path) -> None:
     engine.loadModel(_tables(tmp_path, ALL_RED_CODES))
     assert engine._loaded is True
     palette = cast(Any, engine._palette)
-    assert palette.colorOf(0, 255, 255) == 0
+    assert palette.colorOf(5, 255, 255) == 0  # 红色区间 H[0,9]
     mapping = cast(Any, engine._mapping)
     geometry = cast(RingGeometry, engine._geometry)
     assert mapping.byPosition("01-01").toolId == "C01-T0007"
@@ -122,3 +127,63 @@ def testRecognizeFrameByWorkerRejectsNonPositiveWorkerId(tmp_path: Path) -> None
     with pytest.raises(EdgeError) as raised:
         engine.recognizeFrameByWorker(_redJpeg(), 0)
     assert raised.value.code == ErrorCode.CONFIG
+
+
+# 对应验收项 e3-失焦防护：构造参数非法时抛 CONFIG，不进入采样
+def testRingRobustnessRejectsInvalidParams() -> None:
+    with pytest.raises(EdgeError) as ratioRaised:
+        ColorRingEngine(ringCoreRatio=0.0)
+    assert ratioRaised.value.code == ErrorCode.CONFIG
+    with pytest.raises(EdgeError) as ratioHighRaised:
+        ColorRingEngine(ringCoreRatio=1.5)
+    assert ratioHighRaised.value.code == ErrorCode.CONFIG
+    with pytest.raises(EdgeError) as sharpRaised:
+        ColorRingEngine(minSharpness=float("nan"))
+    assert sharpRaised.value.code == ErrorCode.CONFIG
+
+
+# 对应验收项 e3-失焦防护：内圈采样只取中心色，忽略边缘混入的底色
+def testCoreSamplingIgnoresEdgeBackground(tmp_path: Path) -> None:
+    engine = ColorRingEngine(ringCoreRatio=0.5)
+    engine.loadModel(_tables(tmp_path))
+    palette = cast(Any, engine._palette)
+    hsv = np.zeros((100, 100, 3), dtype=np.uint8)
+    ## 圆心红色、外圈绿色：半径 20 的环，内圈 0.5 只取半径 10 以内的红色
+    gridY, gridX = np.ogrid[0:100, 0:100]
+    insideCore = (gridX - 50) ** 2 + (gridY - 50) ** 2 <= 10 ** 2
+    hsv[:, :] = (71, 147, 127)  # 绿色背景
+    hsv[insideCore] = (6, 147, 127)  # 红色中心
+    frame = FrameContext(1.0, 1.0, 100, 100, hsv, np)
+    ring = RingSpec(index=1, cx=50, cy=50, radius=20, colorIndex=0)
+    code = engine._sampleOneRing(palette, frame, ring)
+    assert code == 0  # 内圈红色胜出，未被外圈绿色稀释
+
+
+# 对应验收项 e3-失焦防护：清晰度低于下限时归一为空位色，不硬判成错误工具
+def testLowSharpnessFallsBackToEmpty(tmp_path: Path) -> None:
+    engine = ColorRingEngine(minSharpness=1e9)  # 阈值拉满，任何画面都视为失焦
+    engine.loadModel(_tables(tmp_path))
+    palette = cast(Any, engine._palette)
+    hsv = np.zeros((100, 100, 3), dtype=np.uint8)
+    hsv[:, :] = (6, 147, 127)
+    frame = FrameContext(1.0, 1.0, 100, 100, hsv, np)
+    ring = RingSpec(index=1, cx=50, cy=50, radius=20, colorIndex=0)
+    code = engine._sampleOneRing(palette, frame, ring)
+    assert code == DEFAULT_EMPTY_COLOR_ID
+
+
+# 对应验收项 e3-失焦防护：部分环失焦判低置信、全环失焦判未检出，均不误报错误工具
+def testBlurredRingVerdictIsLowConfidenceOrMissing() -> None:
+    from edge.modules.recognition.color_ring_decision import (
+        ALERT_LOW_CONFIDENCE,
+        ALERT_MISSING,
+        classifyRingCode,
+    )
+
+    allSharp: tuple[int, ...] = (0, 1, 0, 0, 6)
+    partBlurred: tuple[int, ...] = (0, DEFAULT_EMPTY_COLOR_ID, 0, 0, 6)
+    allBlurred: tuple[int, ...] = (DEFAULT_EMPTY_COLOR_ID,) * 5
+    assert classifyRingCode(partBlurred, allSharp, DEFAULT_EMPTY_COLOR_ID, 0.6).alertType \
+        == ALERT_LOW_CONFIDENCE
+    assert classifyRingCode(allBlurred, allSharp, DEFAULT_EMPTY_COLOR_ID, 0.6).alertType \
+        == ALERT_MISSING

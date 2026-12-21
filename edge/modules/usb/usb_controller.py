@@ -5,6 +5,7 @@ import os
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from threading import Event, Lock
+from time import sleep
 
 from edge.base.base_service import BaseService
 from edge.exceptions import EdgeError, ErrorCode
@@ -13,6 +14,7 @@ from edge.interfaces.i_camera_focus import ICameraFocus
 from edge.interfaces.i_frame_sink import IFrameSink
 from edge.interfaces.i_logger import ILogger
 from edge.interfaces.i_sinks import ICaptureSink
+from edge.modules.usb.usb_camera_device import markCameraCommFailed
 from edge.modules.usb.usb_camera_probe_thread import (
     DEFAULT_PROBE_INTERVAL_SEC,
     CameraProbeThread,
@@ -39,6 +41,12 @@ DEFAULT_CAMERA_COUNT: int = 8
 CAMERA_STATUS_OK: str = "ok"
 ## @brief 相机状态：不可用，设备缺失、从未成功打开或取图失败
 CAMERA_STATUS_OFFLINE: str = "offline"
+## @brief 启动预热默认丢弃帧数；曝光/白平衡稳定前不进入识别
+DEFAULT_WARMUP_FRAMES: int = 3
+## @brief 启动预热帧之间的等待秒数
+DEFAULT_WARMUP_INTERVAL_SEC: float = 0.1
+## @brief 默认采集中是否额外取帧探测设备；默认关闭，避免与采集线程抢句柄
+DEFAULT_PROBE_READ_FRAME_DURING_CAPTURE: bool = False
 
 
 ## @brief USB 采集门面；采集指令唯一下发出口，只依赖 i_sinks.py 回调契约
@@ -61,6 +69,7 @@ class UsbController(BaseService):
     #  @param captureIntervalSec 两轮取帧之间的等待秒数（构造注入）
     #  @param reopenIntervalSec 未就绪相机再次尝试打开的最短间隔秒数（构造注入）
     #  @param probeIntervalSec 摄像头巡检周期秒数（构造注入）
+    #  @param probeReadFrameDuringCapture 采集中是否额外取帧探测，默认关闭
     #  @return 无
     def __init__(self, cameraPairs: Sequence[tuple[ICameraDevice, ...]],
                  saveDirs: list[str], sink: ICaptureSink, logger: ILogger | None,
@@ -75,7 +84,11 @@ class UsbController(BaseService):
                  cameraCount: int = DEFAULT_CAMERA_COUNT,
                  captureIntervalSec: float = DEFAULT_CAPTURE_INTERVAL_SEC,
                  reopenIntervalSec: float = DEFAULT_REOPEN_INTERVAL_SEC,
-                 probeIntervalSec: float = DEFAULT_PROBE_INTERVAL_SEC) -> None:
+                 probeIntervalSec: float = DEFAULT_PROBE_INTERVAL_SEC,
+                 warmupFrames: int = DEFAULT_WARMUP_FRAMES,
+                 warmupIntervalSec: float = DEFAULT_WARMUP_INTERVAL_SEC,
+                 probeReadFrameDuringCapture: bool = DEFAULT_PROBE_READ_FRAME_DURING_CAPTURE,
+                 ) -> None:
         ## @brief 设备组，单摄 1 路、双摄 2 路，也支持多路（任意长度元组）
         self._cameraPairs: Sequence[tuple[ICameraDevice, ...]] = cameraPairs
         ## @brief 按物理编号顺序排列：先各组第 1 路，再各组第 2 路、第 3 路…，保持整柜编号口径；
@@ -144,6 +157,14 @@ class UsbController(BaseService):
         self._activeWorkerIds: set[int] = set()
         ## @brief 两轮巡检之间的等待秒数
         self._probeIntervalSec: float = probeIntervalSec
+        ## @brief 采集中是否额外取帧探测设备
+        self._probeReadFrameDuringCapture: bool = probeReadFrameDuringCapture
+        ## @brief 启动预热丢弃帧数
+        self._warmupFrames: int = max(0, warmupFrames)
+        ## @brief 启动预热帧间隔秒数
+        self._warmupIntervalSec: float = max(0.0, warmupIntervalSec)
+        ## @brief 启动预热是否已完成
+        self._warmedUp: bool = False
         ## @brief 巡检下一路的下标，逐路错峰
         self._probeNextIndex: int = 0
         ## @brief 摄像头巡检线程；探测与采集启停共用同一把锁，避免并发操作设备
@@ -195,6 +216,51 @@ class UsbController(BaseService):
         with self._focusLock:
             self._unreachableAddresses = unreachable
 
+    ## @brief 启动预热：打开在线设备、下发定焦、丢弃预热帧并保留稳定句柄
+    #  @return 无
+    #  @note 在TCP链路启动前调用；预热失败的路保持offline，不阻断其余路
+    def prepareCapture(self) -> None:
+        if not self._inited or self._warmedUp:
+            return
+        with self._captureLock:
+            self._activeWorkerIds = set(range(1, len(self._cameraPairs) + 1))
+            openedDevices: list[ICameraDevice] = []
+            for index, device in enumerate(self._cameraDevices):
+                address = self._deviceAddress(index, device)
+                try:
+                    device.open()
+                    openedDevices.append(device)
+                except Exception as error:
+                    markCameraCommFailed(device)
+                    if self._logger is not None:
+                        self._logger.error(
+                            MODULE_NAME, f"相机预热打开失败 索引 {address}: {error}",
+                        )
+            self.applyFixedFocus()
+            if self._focusStableMs > 0:
+                sleep(self._focusStableMs / 1000.0)
+            for index, device in enumerate(self._cameraDevices):
+                if device not in openedDevices:
+                    continue
+                address = self._deviceAddress(index, device)
+                try:
+                    for _frameIndex in range(self._warmupFrames):
+                        device.readFrame()
+                        if self._warmupIntervalSec > 0:
+                            sleep(self._warmupIntervalSec)
+                except Exception as error:
+                    markCameraCommFailed(device)
+                    if self._logger is not None:
+                        self._logger.error(
+                            MODULE_NAME, f"相机预热取帧失败 索引 {address}: {error}",
+                        )
+            self._warmedUp = True
+            if self._logger is not None:
+                self._logger.info(
+                    MODULE_NAME,
+                    f"相机启动预热完成：每路丢弃 {self._warmupFrames} 帧，句柄保持打开",
+                )
+
     ## @brief 确保巡检线程处于可运行状态；停机后再次采集时重建实例（线程不可重启）
     #  @return 无
     #  @note 须在 _captureLock 内调用；新建实例后由调用方在锁外 start
@@ -207,17 +273,74 @@ class UsbController(BaseService):
             self._probeIfIdle, self._logger, self._probeIntervalSec,
         )
 
-    ## @brief 采集空闲时巡检一路；检查与探测在同一把锁内完成，避免与采集启停竞态
+    ## @brief 周期巡检：采集中只做身份检查，空闲时探测离线设备
     #  @return 无
-    #  @note 持 _captureLock 覆盖"检查 _capturing → 探测 → 关句柄"全过程：
-    #        采集启停也持同一把锁，巡检飞行中采集无法启动，不会释放 worker 刚开的句柄
+    #  @note 只在采集锁内取状态快照，WMI查询与设备读写都在锁外，避免阻塞请求切换
     def _probeIfIdle(self) -> None:
         with self._captureLock:
-            if self._capturing or self._probeStopping or not self._cameraDevices:
+            if self._probeStopping or not self._cameraDevices:
                 return
-            index = self._probeNextIndex
-            self._probeNextIndex = (index + 1) % len(self._cameraDevices)
+            capturing = self._capturing
+            probeIndexes: list[int] = []
+            if not capturing:
+                probeIndexes = [
+                    index for index, device in enumerate(self._cameraDevices)
+                    if self._resolveCameraStatus(device) == CAMERA_STATUS_OFFLINE
+                ]
+                if not probeIndexes:
+                    index = self._probeNextIndex
+                    self._probeNextIndex = (index + 1) % len(self._cameraDevices)
+                    probeIndexes = [index]
+
+        self._probeIdentityPresence()
+        if capturing:
+            if self._probeReadFrameDuringCapture:
+                self._probeActiveDevices()
+            return
+        if self._probeStopping:
+            return
+        for index in probeIndexes:
+            if self._probeStopping:
+                return
             self._probeCamera(index)
+
+    ## @brief 巡检稳定身份：身份消失立即离线，身份恢复时更新当前地址
+    #  @return 无
+    def _probeIdentityPresence(self) -> None:
+        for device in self._cameraDevices:
+            probe = getattr(device, "probeIdentityPresence", None)
+            if not callable(probe):
+                continue
+            try:
+                probe()
+            except Exception:
+                markCameraCommFailed(device)
+
+    ## @brief 采集期间探测所有已打开句柄，拔线立即失效，插回后确认可恢复
+    #  @return 无
+    def _probeActiveDevices(self) -> None:
+        for device in self._cameraDevices:
+            status = device.getStatus()
+            if not bool(status.get("opened", False)):
+                self._recoverProbeDevice(device)
+                continue
+            probe = getattr(device, "probeOpenHandle", None)
+            if not callable(probe):
+                continue
+            try:
+                probe()
+            except Exception:
+                markCameraCommFailed(device)
+
+    ## @brief 采集期间重开已断开设备，并保留句柄供采集线程继续使用
+    #  @param device 摄像头设备
+    #  @return 无
+    def _recoverProbeDevice(self, device: ICameraDevice) -> None:
+        try:
+            device.open()
+            device.readFrame()
+        except Exception:
+            markCameraCommFailed(device)
 
     ## @brief 巡检单路：打开、取一帧确认在位、随后关闭；失败按通信异常处理
     #  @param index 物理路号减一
@@ -232,9 +355,7 @@ class UsbController(BaseService):
             ## readFrame 内部已按成功帧更新通信状态，这里不再重复标记，避免计数虚增
             device.readFrame()
         except Exception as error:
-            marker = getattr(device, "markCommFailed", None)
-            if callable(marker):
-                marker()
+            markCameraCommFailed(device)
             if self._logger is not None:
                 self._logger.error(
                     MODULE_NAME, f"相机巡检失败 索引 {address}: {error}",
@@ -339,11 +460,12 @@ class UsbController(BaseService):
                 self.resetFocusDispatch()
                 self._ensureProbeRunning()
             else:
-                ## 已在采集：给在跑的采集线程换请求标识，下一轮帧就归属新请求
-                for worker in self._workers:
-                    worker.setRequestId(requestId)
+                ## 已在采集：只复制worker列表；setRequestId在锁外执行，缩短请求等待
+                workers = list(self._workers)
                 switched = True
         if switched:
+            for worker in workers:
+                worker.setRequestId(requestId)
             if self._logger is not None:
                 message = f"采集已在运行, 切换到请求 {requestId}"
                 self._logger.info(MODULE_NAME, message)
@@ -364,14 +486,33 @@ class UsbController(BaseService):
     def _valueAt(values: list[float], position: int) -> float:
         return values[position] if position < len(values) else 0.0
 
+    ## @brief 计算本轮活动worker覆盖的物理相机编号集合
+    #  @return 物理相机编号集合，1-based
+    def _activeCameraNumbers(self) -> set[int]:
+        if not self._activeWorkerIds:
+            return set(range(1, len(self._cameraDevices) + 1))
+        indexes: dict[int, int] = {}
+        for cameraIndex, device in enumerate(self._cameraDevices, start=1):
+            indexes[id(device)] = cameraIndex
+        result: set[int] = set()
+        for workerId in self._activeWorkerIds:
+            if not 1 <= workerId <= len(self._cameraPairs):
+                continue
+            for device in self._cameraPairs[workerId - 1]:
+                cameraIndex = indexes.get(id(device))
+                if cameraIndex is not None:
+                    result.add(cameraIndex)
+        return result
+
     ## @brief 给每路设备下发对焦与变焦指令；失败按路收集，最后只记一条汇总日志
     #  @return 无
     def applyFixedFocus(self) -> None:
         notOpened: list[str] = []
         failures: list[str] = []
+        activeCameras = self._activeCameraNumbers()
         try:
             for position, device in enumerate(self._cameraDevices):
-                if position + 1 not in self._activeWorkerIds:
+                if position + 1 not in activeCameras:
                     continue
                 try:
                     address = self._deviceAddress(position, device)

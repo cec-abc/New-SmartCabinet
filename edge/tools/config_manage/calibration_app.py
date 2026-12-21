@@ -5,7 +5,6 @@ import configparser
 import math
 import os
 import re
-import shutil
 import subprocess
 import tkinter as tk
 import tkinter.messagebox as messagebox
@@ -33,6 +32,7 @@ from edge.infra.camera_identity import (
 from edge.infra.color_code_constants import WILDCARD_CODE, WILDCARD_LABEL
 from edge.infra.color_palette_loader import ColorPaletteLoader
 from edge.infra.mapping_loader import MappingItem, MappingLoader
+from edge.infra.mapping_loader import normalizePosition as normalizeMappingPosition
 from edge.infra.ring_geometry_loader import RingGeometryLoader
 from edge.modules.recognition.color_sampling import (
     RingColorSample,
@@ -553,7 +553,7 @@ def hsvInDisplayEntry(hsv: tuple[int, int, int], entry: ColorEntry) -> bool:
 #  @param cx 圆心 X
 #  @param cy 圆心 Y
 #  @param radius 圆盘半径（小于 RING_VOTE_RADIUS_MIN 时按该下限）
-#  @param colors 0~9 颜色条目字典
+#  @param colors 0~5 颜色条目字典，255 表示不判断位
 #  @param confidenceMin 一致率门限
 #  @return （识别色号, 一致率, 命中像素数）；无有效像素返回 (None, 0.0, 0)
 def detectRingColorVote(
@@ -578,13 +578,13 @@ def safeUsableColor(code: int | None) -> int:
 
 
 ## @brief 识别画面某坐标点的颜色色号：0~5 六色之一，非六色或不可信返回 -1
-#  @details 独立纯函数、不依赖 GUI，供标定软件内部调用；生产代码日后可直接复用同口径。
+#  @details 独立纯函数、不依赖 GUI，复用 color_sampling 的生产同口径实现。
 #           圆盘内采用与生产同口径的内圈等权投票，只有胜出色号在 0~5 且一致率达标才返回色号，
 #           否则返回 -1 表示"没认出"；-1 只作返回值，不得写入 geometry/mapping。
 #  @param hsvFrame 当前帧 HSV 三通道数组
 #  @param cx 圆心 X（原图像素）
 #  @param cy 圆心 Y（原图像素）
-#  @param colors 0~9 颜色条目字典
+#  @param colors 0~5 颜色条目字典，255 表示不判断位
 #  @param radius 圆盘半径
 #  @param confidenceMin 一致率门限
 #  @return 色号 0~5；未识别/非六色返回 COLOR_UNRECOGNIZED(-1)
@@ -614,7 +614,7 @@ class RingPoint:
     cy: int
     ## @brief 采样/写入半径（来自 config.ini 的 ring_radius）
     radius: int
-    ## @brief 该环期望色号（0~9），写入 geometry.xml 的 color_Index
+    ## @brief 该环期望色号（0~5，255 为不判断位），写入 geometry.xml 的 color_Index
     colorCode: int
     ## @brief 点选时的 HSV 采样值；用于校验是否落在期望色号区间内
     suggestedHsv: tuple[int, int, int] | None = None
@@ -1329,15 +1329,7 @@ def buildColorRange(
 #  @return 01-01 形式的货位号
 #  @raises EdgeError 格式不合要求时抛出
 def normalizePosition(rawPosition: str) -> str:
-    normalized: str = rawPosition.strip()
-    if normalized.startswith(POSITION_PREFIX):
-        normalized = normalized[len(POSITION_PREFIX):]
-    if not POSITION_PATTERN.fullmatch(normalized):
-        raise EdgeError(
-            ErrorCode.CONFIG,
-            f"货位号格式非法：{rawPosition}，应为 01-01（可带 A- 前缀）",
-        )
-    return normalized
+    return normalizeMappingPosition(rawPosition)
 
 
 ## @brief 格式化货位清单的工具编号列；group货位显示组内全部可识别工具
@@ -1450,11 +1442,15 @@ def validateRows(
                     ErrorCode.CONFIG,
                     f"自检失败：货位 {row.position} 的色环 {ring.index} 不在 ROI 内",
                 )
-            if ring.colorCode < COLOR_CODE_MIN or ring.colorCode > USABLE_COLOR_MAX:
+            if (
+                ring.colorCode != WILDCARD_CODE
+                and not COLOR_CODE_MIN <= ring.colorCode <= USABLE_COLOR_MAX
+            ):
                 raise EdgeError(
                     ErrorCode.CONFIG,
                     f"自检失败：色环 {ring.index} 使用了非法颜色码 {ring.colorCode}，"
-                    f"只允许 {COLOR_CODE_MIN}~{USABLE_COLOR_MAX} 六色（-1 未识别不得写入）",
+                    f"只允许 {COLOR_CODE_MIN}~{USABLE_COLOR_MAX} 六色、"
+                    f"{WILDCARD_CODE} 不判断位（-1 未识别不得写入）",
                 )
     for firstCode in range(COLOR_CODE_MIN, USABLE_COLOR_MAX + INDEX_STEP):
         first: ColorEntry | None = colors.get(firstCode)
@@ -1545,15 +1541,19 @@ def readCalibrationFlags(xmlPath: Path) -> dict[str, bool]:
         if not position:
             continue
         rawFlag: str | None = positionNode.get("isCalibration")
-        if rawFlag == "1" or rawFlag == "0":
-            flags[position] = rawFlag == "1"
-            continue
-        ## 属性缺省或取值非法时，按该 position 下所有环的 cx/cy/radius 是否全非 0 判定
         ringNodes: list[ET.Element] = [
             ringNode
             for ringsNode in positionNode.iter(XML_RINGS_NODE)
             for ringNode in ringsNode.iter(XML_RING_NODE)
         ]
+        if rawFlag == "1":
+            ## 标志为已标定但没有任何色环时按骨架处理，避免坏数据把清单误显示成“是”
+            flags[position] = bool(ringNodes)
+            continue
+        if rawFlag == "0":
+            flags[position] = False
+            continue
+        ## 属性缺省或取值非法时，按该 position 下所有环的 cx/cy/radius 是否全非 0 判定
         flags[position] = bool(ringNodes) and all(
             parseFiniteInt(
                 ringNode.get(attr, ""), NUMERIC_MIN, NUMERIC_MIN, FRAME_SIZE_MAX
@@ -1935,16 +1935,14 @@ def buildColorExceptionRules(
     return result
 
 
-## @brief 合并规则并写回白名单XML，写入前备份旧文件
+## @brief 合并规则并原子写回白名单XML，不生成.bak备份
 #  @param path 白名单路径
 #  @param rules key为(position,ring)的规则列表
 #  @return 无
+#  @note 现场要求标注软件不生成color_ring_exceptions.xml.bak；由用户自行备份
 def writeColorExceptionRules(
     path: Path, rules: dict[tuple[str, int], list[dict[str, str]]],
 ) -> None:
-    if path.exists():
-        backupPath: Path = path.with_suffix(path.suffix + ".bak")
-        shutil.copy2(path, backupPath)
     root: ET.Element = ET.Element(XML_EXCEPTIONS_ROOT, {"version": XML_VERSION})
     for (position, _ring), group in sorted(rules.items()):
         for attributes in group:
@@ -2137,6 +2135,8 @@ class CalibrationApp(tk.Tk):
         self._selectedRowPosition: str | None = None
         ## @brief 刷新货位清单期间抑制 Treeview 选中事件，避免刷新触发重复切换
         self._suppressPositionSelection: bool = False
+        self._positionSelectionHandling: bool = False
+        self._lastConfigWriteError: str = ""
         ## @brief 货位号到 mapping.xml 五位色号元组的映射，是标定色号的唯一来源
         self._mappingColorCodes: dict[str, tuple[int, ...]] = {}
         self._mappingItemsByPosition: dict[str, MappingItem] = {}
@@ -2564,7 +2564,9 @@ class CalibrationApp(tk.Tk):
     #  @param action 操作名称，仅用于状态提示
     #  @return 允许编辑返回 True；相机未打开返回 False
     def _requireOpenCameraForEdit(self, action: str) -> bool:
-        if self._capture is not None and self._currentFrame is not None:
+        capture = self.__dict__.get("_capture")
+        currentFrame = self.__dict__.get("_currentFrame")
+        if capture is not None and currentFrame is not None:
             return True
         self._setStatus(f"请先打开相机，再{action}")
         return False
@@ -3334,7 +3336,9 @@ class CalibrationApp(tk.Tk):
             rings=list(self._rings),
             referenceWidth=self._referenceWidth,
             referenceHeight=self._referenceHeight,
-            isCalibration=savedRow.isCalibration if savedRow is not None else True,
+            ## 当前ROI+5环已完整，点“更新该货位”即视为完成标定；
+            ## 不能再继承骨架行的False，否则清单永远显示“否”。
+            isCalibration=True,
         )
 
     ## @brief 清空当前 ROI、圆心与拖动状态
@@ -3663,7 +3667,7 @@ class CalibrationApp(tk.Tk):
                 f"货位 {position} / 工具 {toolId}\n"
                 f"{acceptanceText}\n"
                 "以下是当前观测到的抖动环。请只勾选确实正常、需要写入白名单的环。\n"
-                "点击“确认改写并写入”后，将改写白名单文件并自动备份旧文件。\n"
+                "点击“确认改写并写入”后，将改写白名单文件；软件不会生成.bak备份，请自行备份。\n"
                 "写入时会合并到已有白名单，不会覆盖既有规则。"
             ),
             justify=tk.LEFT,
@@ -4401,15 +4405,11 @@ class CalibrationApp(tk.Tk):
                 (key, key[1]) for key, _rules in selected
             )
         )
-        backupPath: Path = COLOR_EXCEPTIONS_PATH.with_suffix(
-            COLOR_EXCEPTIONS_PATH.suffix + ".bak",
-        )
         rewriteText: str = (
             "白名单已改写。\n"
             f"货位：{position}\n"
             f"改写环：{changedRings}\n"
-            f"规则文件：{COLOR_EXCEPTIONS_PATH}\n"
-            f"备份文件：{backupPath}\n\n"
+            f"规则文件：{COLOR_EXCEPTIONS_PATH}\n\n"
             f"{afterText}"
         )
         if failedAfter:
@@ -4420,8 +4420,7 @@ class CalibrationApp(tk.Tk):
         else:
             messagebox.showinfo("白名单已改写并验收通过", rewriteText)
         self._setStatus(
-            f"已改写白名单：{position}，改写环 {changedRings}，"
-            f"{afterText}，备份 {backupPath}"
+            f"已改写白名单：{position}，改写环 {changedRings}，{afterText}"
         )
 
     ## @brief 批量模式写入当前货位生成的可写规则并继续下一货位
@@ -4605,14 +4604,26 @@ class CalibrationApp(tk.Tk):
     ## @brief 选中货位：载入已有 ROI/5 圆心到画面与输入框
     #  @param event Treeview 选择事件
     def _onPositionSelected(self, event: tk.Event[ttk.Treeview]) -> None:
-        if self._suppressPositionSelection:
+        suppress: bool = self.__dict__.get("_suppressPositionSelection", False)
+        handling: bool = self.__dict__.get("_positionSelectionHandling", False)
+        if suppress or handling:
             return
         selection: tuple[str, ...] = self._positionTree.selection()
         if not selection:
             return
-        values: tuple[str, ...] = tuple(
-            self._positionTree.item(selection[ARRAY_FIRST_INDEX], "values")
-        )
+        self._positionSelectionHandling = True
+        try:
+            self._handlePositionSelection(str(selection[ARRAY_FIRST_INDEX]))
+        finally:
+            self._positionSelectionHandling = False
+
+    ## @brief 处理货位清单选中切换，包含未保存确认与回载
+    #  @param itemId Treeview条目ID
+    #  @return 无
+    def _handlePositionSelection(self, itemId: str) -> None:
+        values: tuple[str, ...] = tuple(self._positionTree.item(itemId, "values"))
+        if not values:
+            return
         position: str = str(values[ARRAY_FIRST_INDEX])
         unsavedPosition: str | None = self._currentUnsavedPosition()
         if unsavedPosition is not None:
@@ -4624,9 +4635,16 @@ class CalibrationApp(tk.Tk):
                 self._restorePositionTreeSelection(unsavedPosition)
                 self._setStatus("已取消切换货位，当前定位保持不变")
                 return
-            if answer and not self._saveCurrentRowCore(refreshTree=False):
-                self._restorePositionTreeSelection(unsavedPosition)
-                return
+            if answer:
+                if not self._saveCurrentRowCore(refreshTree=False):
+                    reason = self.__dict__.get("_lastConfigWriteError", "")
+                    detail = f"\n\n原因：{reason}" if reason else ""
+                    messagebox.showwarning(
+                        "无法保存定位",
+                        f"货位 {unsavedPosition} 保存失败，已取消切换。{detail}",
+                    )
+                    self._restorePositionTreeSelection(unsavedPosition)
+                    return
         # 换货位/换帧序列，清空实际色缓存避免串味
         self._clearActualColorCache()
         self._positionVar.set(position)
@@ -4915,7 +4933,7 @@ class CalibrationApp(tk.Tk):
     def _writeConfigNow(self) -> bool:
         rows: list[CalibrationRow] = list(self._calibrationRows)
         if not rows:
-            ## 生产 loader 要求至少1相机，空 geometry 不合法：拒绝写空、保留原文件
+            self._lastConfigWriteError = "标定清单为空，拒绝写入空geometry"
             return False
         try:
             validateRows(rows, self._colorEntries)
@@ -4924,7 +4942,10 @@ class CalibrationApp(tk.Tk):
             verifyWithProductionLoaders(geometryRoot, paletteRoot)
             writeXmlFile(geometryRoot, GEOMETRY_PATH)
             writeXmlFile(paletteRoot, COLOR_PALETTE_PATH)
-        except (EdgeError, OSError):
+            self._lastConfigWriteError = ""
+        except (EdgeError, OSError) as error:
+            self._lastConfigWriteError = str(error)
+            self._setStatus(f"写盘失败：{error}")
             return False
         return True
 

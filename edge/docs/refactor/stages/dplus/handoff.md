@@ -40,7 +40,6 @@
 | `edge/infra/roi_binding_loader.py` | 新增 | §7-1 | CSV 对照表装载器：12 列表头 → `RoiBindingRow`；文件缺失/缺列/必填为空/矩形非法/编号越界/货位重复一律 `EdgeError(CONFIG)` Fail-Fast；只用标准库 `csv` |
 | `edge/modules/recognition/recognition_stitcher.py` | 新增 | §7-1、§7-3 | 复刻原平铺实现的五五分 + 垂直居中裁切与仅 x 轴偏移拼接；按四角点裁 ROI，越界抛 `EdgeError(CAPTURE)`；无图像库时降级桩并记 info |
 | `edge/config/roi_binding.csv` | 新增 | §7-1 | ROI 对照表，12 列表头（含 `worker_id`），四角点坐标 |
-| `edge/config/class_item_map.csv` | 新增 | §7-1 | 可选第二张表（`class_names,item_name`），不存在时按单个 `marker_id` 直映 |
 | `edge/modules/recognition/recognition_utils.py` | 修改 | §7-3 | 协议四键条目组帧：`buildAckItem` / `buildRowItem` / `buildAck`；线上键名固定 `request_id` / `items` / `position` / `tool_id` / `confidence` / `alert_type` |
 | `edge/modules/recognition/recognition_worker.py` | 修改 | §7-3 | 对照表链路：拼全景 → 按行裁 ROI → 区域内找标志 → 每个对照行产出一条协议条目 |
 | `edge/modules/recognition/recognition_controller.py` | 修改 | §7-3 | 带流式帧触发（`trigger(workerId, requestId, frames)`）；对照表链路缺帧不触发扫描 |
@@ -54,7 +53,7 @@
 | `edge/tests/integration/host_protocol_checker.py` | 新增 | §7-3、§7-5 | 上位机口径复刻校验器（逐条复刻 `EdgeService::parseItems` / `parsePeriodic` / `ToolService::compareOrderWithRecognition`），作「上位机侧裁判」 |
 | `edge/tests/integration/live_link_check.py` | 新增 | §7-3 | 真实上位机进程联调脚本：拉起 `QtSmartCabinet.exe`、以边缘机身份接入 9000、用上位机自身日志取证 |
 | `edge/tests/integration/test_upper_host_protocol_parity.py` | 新增 | §7-3、§7-5 | 13 条协议一致性用例（含 3 秒一帧实测节拍） |
-| **`edge/tests/integration/test_round3_defect_fixes.py`**（第三轮新增） | 新增 | 补充编号 D-1 ~ D-6、D-8 | 17 条第三轮缺陷修复用例：对照表缺失启动即失败、`worker_id` 越界、onnx NMS 与阈值注入、相机状态 offline 判定、丢帧计数与抽样日志、类别组合表优先 |
+| **`edge/tests/integration/test_round3_defect_fixes.py`**（第三轮新增） | 新增 | 补充编号 D-1 ~ D-6、D-8 | 17 条第三轮缺陷修复用例：对照表缺失启动即失败、`worker_id` 越界、onnx NMS 与阈值注入、相机状态 offline 判定、丢帧计数与抽样日志。注：D-8「类别组合表优先」2 条用例已随色环改造删除，现为 15 条 |
 | **`edge/tests/integration/test_business_closure.py`**（第三轮新增） | 新增 | 补充编号 D-4、D-5、D-7 | 11 条业务闭环二次校验用例：单路失败降级出帧、聚合超时降级、第二轮请求各回各的帧、真实 TCP 栈连发两次、停机清空运行态 |
 | **`edge/docs/refactor/stages/dplus/edge_class_diagram.html`**（第三轮新增） | 新增（L4 资产） | 补充编号 D-9 | 关键类图：四层子舱 + 53 节点 / 18 条跨层关键关系 + 「数据流一条线」副图 |
 | **`edge/docs/refactor/stages/dplus/edge_recognition_flow.html`**（第三轮新增） | 新增（L4 资产） | 补充编号 D-9 | 识别流程图：图 2 识别主流程（30 节点 / 35 连线）+ 图 3 周期帧与开柜闸门（17 节点 / 17 连线） |
@@ -94,7 +93,6 @@
 - `edge/infra/roi_binding_loader.py` —— CSV 对照表装载器：12 列表头 → 强类型 `RoiBindingRow`，配置类问题一律 Fail-Fast；兼作识别结果字段名常量出处。
 - `edge/modules/recognition/recognition_stitcher.py` —— 拼接裁剪器：五五分 + 垂直居中裁切、仅 x 轴偏移拼接、按四角点裁 ROI；图像库缺失走降级桩。
 - `edge/config/roi_binding.csv` —— ROI 对照表（12 列，含 `worker_id` 与四角点坐标），单表同时锁定「区域几何 + 货位 + 应放工具 + 内部标志」。
-- `edge/config/class_item_map.csv` —— 可选类别组合表（`class_names,item_name`），把「类别集合 → 物品名」折算做成可选第二张表。
 - `edge/config/config.ini` —— 正式运行配置：日志 / TCP / USB / 识别 / 事件缓存五节。
 - `edge/control/edge_dispatch_thread.py` —— 应答排空线程：周期调用注入的排空动作，把待发应答真正送出。
 - `edge/tests/integration/host_protocol_checker.py` —— 上位机侧裁判：逐条复刻上位机校验与判定，违规返回可读中文原因。
@@ -104,7 +102,7 @@
 
 **第三轮（业务闭环二次校验与缺陷修复）新增文件清单**：
 
-- `edge/tests/integration/test_round3_defect_fixes.py` —— 第三轮缺陷修复验收用例（17 条）：对照表缺失 / 空表启动即失败、`worker_id` 越界、onnxruntime 分支 NMS 与阈值注入、相机状态 offline 判定、丢帧计数与抽样日志、类别组合表优先、降级帧过上位机校验、停机清空运行态。
+- `edge/tests/integration/test_round3_defect_fixes.py` —— 第三轮缺陷修复验收用例（原 17 条，类别组合表优先 2 条已随色环改造删除，现 15 条）：对照表缺失 / 空表启动即失败、`worker_id` 越界、onnxruntime 分支 NMS 与阈值注入、相机状态 offline 判定、丢帧计数与抽样日志、降级帧过上位机校验、停机清空运行态。
 - `edge/tests/integration/test_business_closure.py` —— 业务闭环二次校验用例（11 条）：单路相机打不开仍出协议应答、聚合超时强制降级、识别异常也有应答、第二轮请求各回各的帧、真实 TCP 栈连发两次且解码线程存活、相机状态按物理编号、配置说明文档、两条后端检测键名一致、停机清空聚合状态。
 - `edge/docs/refactor/stages/dplus/edge_class_diagram.html` —— 关键类图（53 节点 / 18 条跨层关键关系）。
 - `edge/docs/refactor/stages/dplus/edge_recognition_flow.html` —— 识别流程图（图 2：30 节点 / 35 连线；图 3：17 节点 / 17 连线）。
@@ -215,7 +213,7 @@
 4. **开机定焦因无相机 / 无 opencv 未生效**（记 info 不中断启动，`app_init.py:242-250`）。真实生效依赖上板后的相机后端与图像库。
 5. **`TcpControlLayer.onLinkDown` 未转发上游**（`edge/modules/tcp/tcp_control_layer.py:149-154`）。本轮**未越界改 tcp 文件**（改用控制层链路探针 `syncLinkState` 等效自愈）；**最小 diff 留在本 handoff 待批准**（见 A4 之外的附加说明：若用户批准，可在 `onLinkDown` 内补 `self._upstreamSink.onLinkDown(reason, source)` 一行转发）。
 6. **生产 socket 仍是 `SocketSkeleton`**（`edge/modules/tcp/tcp_socket.py` 不存在，`app_init.py:507-532`）。归属后续 c3 补齐 / 上板阶段；本轮联调用的是测试目录内的真实 TCP 套接字。
-7. **`edge/tests/unit/test_stage_c5_recognition.py` 被改写 3 处断言**（旧断言写死了与上位机矛盾的 `requestId` / `roiId` 等协议形状）—— **属白名单越界，待用户追认**（§6.2 B1）。取证结论：用例名一条未删、无 skip / xfail、断言更具体（当前文件实测：`:135` `assert ack["request_id"] == "req-1"`；`:263-264` `assert ack["request_id"] == "req-3"` + `assert set(ack.keys()) == {"type", "request_id", "items"}`；`:290` `validateByTable(groups, CLASS_ITEM_MAP, ROI_BIND_MAP, ROI_CONFIG)` 第四参补齐；`:293-296` `buildAck` 期望值改用 `request_id`）。
+7. **`edge/tests/unit/test_stage_c5_recognition.py` 被改写 3 处断言**（旧断言写死了与上位机矛盾的 `requestId` / `roiId` 等协议形状）—— **属白名单越界，待用户追认**（§6.2 B1）。取证结论：用例名一条未删、无 skip / xfail、断言更具体（当前文件实测：`:135` `assert ack["request_id"] == "req-1"`；`:263-264` `assert ack["request_id"] == "req-3"` + `assert set(ack.keys()) == {"type", "request_id", "items"}`；`:290` `validateByTable(groups, ROI_BIND_MAP, ROI_CONFIG)` 末参补齐；`:293-296` `buildAck` 期望值改用 `request_id`）。
 8. **配置兜底链路已明确废弃（生产必须装载 ROI 对照表）**。第三轮已实测两条推理后端（ultralytics / onnxruntime）产出的检测结果**只有 `className` 与 `confidence` 两个键、没有 `roiId`**（用例 `test_two_backends_output_count_within_tolerance` 的真机断言 `all("roiId" not in item for item in ultraItems + onnxItems)`），按区域归集必然塌缩成一个空组，查表只能得到清一色的未识别条目 —— 等于把故障伪装成正常结果。故：`runConfigRecognition` 直接判不可用（记 info + 抛 `EdgeError(CONFIG)`），`app_init` **未装载到对照表就启动即失败**。**生产部署必须随包提供 `edge/config/roi_binding.csv`**，缺表即起不来（这是有意的 Fail-Fast，不是缺陷）。
 9. **onnxruntime 后端虽补了 NMS，但未与 ultralytics 等价标定，默认固定 ultralytics**。第三轮给 onnx 分支补了同类别非极大值抑制（抑制前 62 条 → 抑制后与 ultralytics 同量级），但两条后端在**置信度口径、类别映射、预处理**上仍可能不同，且 `low_light` / `dirty` 等判定依赖图像分析。故 `[recognition] inference_backend` **默认固定 `ultralytics`**，onnx 分支在引擎内显式标注「未与 ultralytics 对齐, 需现场标定」；**现场标定完成前不得启用 onnxruntime 分支**（换后端等于换结论）。
 10. **相机状态只有 `ok` / `offline` 两态**（2026-11-20 收口）。照度不足、镜头脏污需要图像分析，本期不设取值；取图失败、从未成功打开、设备缺失一律归 `offline`。上位机开柜闸门按非 `ok` 判，`offline` 即拒绝开柜，不会放行一个没有图像的相机。
@@ -226,7 +224,7 @@
 | --- | --- | --- | --- |
 | A1 | 新增接口 `ICameraFocus`（`edge/interfaces/i_camera_focus.py`） | 契约增量（接口层） | 文件已存在于工作区；**待用户追认** |
 | A2 | 新增接口 `IFrameSink`（`edge/interfaces/i_frame_sink.py`） | 契约增量（接口层） | 文件已存在于工作区；**待用户追认** |
-| A3 | 新增目录 `edge/config/`（`config.ini` / `roi_binding.csv` / `class_item_map.csv` / **本轮新增 `README.md`**；`config.ini` **本轮新增两键** `[recognition] inference_backend` 与 `[recognition] nms_iou_threshold`） | 契约增量（目录结构） | 目录已存在于工作区；**待用户追认** |
+| A3 | 新增目录 `edge/config/`（`config.ini` / `roi_binding.csv` / **本轮新增 `README.md`**；`config.ini` **本轮新增两键** `[recognition] inference_backend` 与 `[recognition] nms_iou_threshold`） | 契约增量（目录结构） | 目录已存在于工作区；**待用户追认** |
 | A4 | L1 逐文件职责表扩容 3 项（`infra/roi_binding_loader.py`、`modules/recognition/recognition_stitcher.py`、`control/edge_dispatch_thread.py`） | 契约增量（`整体重构方案.txt` §2/§3） | **未落地**，仅登记 |
 | **A5** | **本轮第三轮新增的公开方法 / 只读观测口**（不在 L1 `edge/interfaces/**` 清单内，但属「公开 API 面」变更）：`RecognitionController.getDroppedFrameCount()`（丢帧计数只读 getter）、`YoloEngine.getBackend()` / `setBackend()` / `getNmsIouThreshold()` / `setNmsIouThreshold()`、`app_init.loadRoiBindingRows()` / `app_init.validateRoiWorkerScope()`（模块级函数）、`CameraDevice` 状态快照新增 `everOpened` 字段 | 公开 API 面增量（非 L1 接口层） | 代码已落地；**待用户确认是否需要同步进 L1 逐文件职责表 / 方法表** |
 | **A6** | **本轮第三轮新增的文件**：`edge/tests/integration/test_round3_defect_fixes.py`、`edge/tests/integration/test_business_closure.py`（测试文件，在 `dplus` 白名单 `tests/integration/**` 内）、`edge/docs/refactor/stages/dplus/edge_class_diagram.html`、`edge_recognition_flow.html`（L4 资产）、`edge/docs/refactor/stages/dplus/verify_diagram_screenshot.py`（**.py 落在 `edge/` 树内的 L4 目录**，需确认是否豁免「`edge/` 下 `.py` 属生产代码」的约定）、`edge/config/README.md`（配置说明文档） | 新增文件登记（目录职责 / `.py` 位置口径） | 文件已存在于工作区；**待用户确认** |

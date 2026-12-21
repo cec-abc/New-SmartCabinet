@@ -15,11 +15,11 @@
 | `triggerRecognition` / `stopRecognition` | `trigger` / `stop` | L1 门面职责；`trigger` 内留 NPU 并发限流 TODO |
 | `getInstance` / `selfCheck` | `instance()`（双检锁）/ `selfCheckRecognition()` 空方法 + TODO | L1 §1 单例口径 / 裁决 D-01；带前缀规避与 c4 `selfCheck` 重名 |
 | `_load_images` / `_infer` / `_aggregate_roi` / `_validate` | 注入 `frameLoader`、`runInference`、`aggregateByRoi`、`validateByTable` | 私有方法同样 camelCase，外部依赖构造注入（L-06 / L-08） |
-- 图上「三大优先级判定」「打印校验报告」等文字不转录；查表校验只做类别映射与 ROI 绑定查表，**不判定错放**（见 ⑤）。
+- 图上「三大优先级判定」「打印校验报告」等文字不转录；查表校验只做 ROI 绑定查表，**不判定错放**（见 ⑤）。
 
 ## ③ 契约与接口
 - 依赖：`base/base_service.py` + `base/base_thread.py`、`interfaces/i_sinks.py`（`IRecognitionSink` / `AckFrame`）、`i_recognition_engine.py`、`i_camera.py`（`FrameImage`）、`i_logger.py`、`exceptions.py`；`modules/recognition/` 不 import `modules/usb/`、`modules/tcp/`、`control/`，门面只依赖 `i_sinks.py`。
-- 线程全部继承 `BaseThread`；Sink 回调只做轻量转发，读图、拼接、推理、归集、组帧都在识别线程内完成；`inferTimeoutSec`、`timeoutRunner`、`frameLoader`、`roiConfig`、`classItemMap`、`roiBindMap`、`modelPath`、`saveDirs` 全部构造注入，模块内零配置读取、零魔鬼数字、零 `sys.platform` / `cv2` / `numpy`。
+- 线程全部继承 `BaseThread`；Sink 回调只做轻量转发，读图、拼接、推理、归集、组帧都在识别线程内完成；`inferTimeoutSec`、`timeoutRunner`、`frameLoader`、`roiConfig`、`roiBindMap`、`modelPath`、`saveDirs` 全部构造注入，模块内零配置读取、零魔鬼数字、零 `sys.platform` / `cv2` / `numpy`。
 - `YoloEngine(IRecognitionEngine)` 类内 `instance()` 双检锁、普通构造可用于测试；`loadModel` 同实例幂等（仅一次），真实 rknn 加载 / 推理留 `TODO` 切换点；纯函数集中 `recognition_utils.py`，为 `.so` 下沉预留。
 
 ## ④ 裁决落实

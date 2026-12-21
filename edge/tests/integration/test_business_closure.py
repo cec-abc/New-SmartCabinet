@@ -24,7 +24,6 @@ from edge.interfaces.i_camera import FrameImage, ICameraDevice
 from edge.interfaces.i_recognition_engine import DetectionItem, IRecognitionEngine
 from edge.modules.recognition.recognition_stitcher import FrameStitcher
 from edge.modules.recognition.recognition_utils import (
-    ClassItemMap,
     RoiBindMap,
     RoiConfig,
 )
@@ -289,7 +288,6 @@ def makeParts(root: Path, failingPairs: tuple[int, ...] = ()) -> AssemblyParts:
         timeoutRunner=directRunner,
         inferTimeoutSec=3.0,
         roiConfig=RoiConfig({}),
-        classItemMap=ClassItemMap({}),
         roiBindMap=RoiBindMap({}),
         rollThreshold=0.3,
         usageRatio=quietDisk,
@@ -308,7 +306,6 @@ def makeParts(root: Path, failingPairs: tuple[int, ...] = ()) -> AssemblyParts:
         logStopper=noAction,
         cameraIndices=list(range(1, CAMERA_COUNT + 1)),
         roiBindingRows=rows,
-        classItemComboMap={},
         stitcher=StubStitcher(),
         captureTrigger=trigger,
     )

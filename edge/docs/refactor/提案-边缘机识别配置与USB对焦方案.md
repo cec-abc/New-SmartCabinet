@@ -180,7 +180,7 @@ roi_binding_csv = ./config/roi_binding.csv
 3. `RecognitionController.trigger(workerId, frame, requestId)` 入参由"路径"改为"帧对象"，`RecognitionWorker` 跑 YOLO → 空间归集 → **查 `RoiBindMap`**（已由 CSV 装载）。
 4. 比对结果（位置是否放对类型、标志是否匹配）组装 `recognize_ack`。
 
-> 注意：现有 `RoiBindMap` / `ClassItemMap` / `RoiConfig` 类型已存在于 `recognition_utils`，本方案只把它们的**数据来源从 `config.ini` 切换到 `roi_binding.csv`**，类型与接口不动，改动面小。
+> 注意：现有 `RoiBindMap` / `RoiConfig` 类型已存在于 `recognition_utils`，本方案只把它们的**数据来源从 `config.ini` 切换到 `roi_binding.csv`**，类型与接口不动，改动面小。
 
 ## 5. 模块 API 设计（对齐 L1 camelCase 契约）
 

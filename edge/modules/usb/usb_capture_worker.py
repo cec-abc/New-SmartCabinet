@@ -1,6 +1,7 @@
 """USB 采集线程：循环取帧、帧流回调、落盘滚动删旧与成功/失败回调。"""
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from threading import Event, Lock
@@ -11,6 +12,7 @@ from edge.exceptions import EdgeError, ErrorCode
 from edge.interfaces.i_camera import FrameImage, ICameraDevice
 from edge.interfaces.i_frame_sink import IFrameSink
 from edge.interfaces.i_logger import ILogger
+from edge.modules.usb.usb_camera_device import markCameraCommFailed
 
 ## @file edge/modules/usb/usb_capture_worker.py
 ## @brief USB 采集线程：循环取帧、帧流回调、落盘滚动删旧与成功/失败回调
@@ -20,10 +22,12 @@ from edge.interfaces.i_logger import ILogger
 MODULE_NAME = "UsbCaptureWorker"
 ## @brief 默认采集间隔秒数，两轮取帧之间的等待时长
 DEFAULT_CAPTURE_INTERVAL_SEC: float = 0.1
-## @brief 默认重开间隔秒数，未就绪相机再次尝试打开的最短间隔
-DEFAULT_REOPEN_INTERVAL_SEC: float = 2.0
+## @brief 默认重开间隔秒数，未就绪相机再次尝试打开的最短间隔；插回后需尽快恢复
+DEFAULT_REOPEN_INTERVAL_SEC: float = 0.5
 ## @brief 等待定焦屏障时的轮询间隔秒数，短间隔保证定焦完成后能立刻取帧
 FOCUS_GATE_POLL_SEC: float = 0.01
+## @brief 停机时允许已入队请求等待定焦屏障的最长秒数
+FOCUS_STOP_GRACE_SEC: float = 1.0
 ## @brief 取图为空的日志间隔次数，累计到该倍数才记一条日志
 EMPTY_FRAME_LOG_INTERVAL: int = 10
 ## @brief 连续取图为空达到该次数就判定该路异常并上报失败
@@ -40,8 +44,10 @@ RIGHT_FRAME_LABEL: str = "right"
 FRAME_FILE_EXTENSION: str = ".jpg"
 ## @brief 滚动删旧时扫描的文件名模式
 FRAME_GLOB_PATTERN: str = "*.jpg"
-## @brief 请求驱动模式下，一轮取帧失败后的重试次数；仍失败回睡等待超时降级兜底
+## @brief 请求驱动模式下，一轮取帧的总尝试次数；仍失败回睡等待超时降级兜底
 EMPTY_FRAME_RETRY_COUNT: int = 3
+## @brief 单worker请求队列上限；防止上位机高频请求无限堆积
+MAX_PENDING_REQUESTS: int = 16
 ## @brief 秒转毫秒系数
 MILLISECONDS_PER_SECOND: int = 1000
 
@@ -105,8 +111,10 @@ class CaptureWorker(BaseThread):
         self._usageRatio: Callable[[], float] = usageRatio
         ## @brief 时间戳提供器
         self._clock: Callable[[], str] = clock
-        ## @brief 上位机请求标识
-        self._requestId: str = requestId
+        ## @brief 待处理请求队列；FIFO保证后续请求不覆盖前面请求
+        self._requestQueue: deque[str] = deque()
+        if requestId:
+            self._requestQueue.append(requestId)
         ## @brief 帧流回调
         self._frameSink: IFrameSink | None = frameSink
         ## @brief 两轮取帧之间的等待秒数
@@ -164,13 +172,7 @@ class CaptureWorker(BaseThread):
     #  @note 用鸭子类型调用设备能力，Fake 设备未实现时跳过，不扩 L1 接口契约
     def _markCamerasCommFailed(self) -> None:
         for camera in self._cameras:
-            marker = getattr(camera, "markCommFailed", None)
-            if callable(marker):
-                try:
-                    marker()
-                except Exception:
-                    ## 单路标记失败不挡住其余路与后续句柄释放
-                    pass
+            markCameraCommFailed(camera)
 
     ## @brief 逐路关掉本组相机；某一路关闭报错不挡住其它路，句柄一个都不留在手上
     #  @return 无
@@ -239,9 +241,18 @@ class CaptureWorker(BaseThread):
     def waitFocusApplied(self) -> bool:
         if self._focusGate is None:
             return True
+        stopGraceDeadline: float | None = None
         while not self._focusGate():
             if self.stopEvent.is_set():
-                return False
+                if not self.hasPendingRequest():
+                    return False
+                if stopGraceDeadline is None:
+                    stopGraceDeadline = monotonic() + FOCUS_STOP_GRACE_SEC
+                if monotonic() >= stopGraceDeadline:
+                    return False
+                self._wakeEvent.wait(FOCUS_GATE_POLL_SEC)
+                self._wakeEvent.clear()
+                continue
             if not self.interruptibleWait(FOCUS_GATE_POLL_SEC):
                 return False
         return True
@@ -275,7 +286,7 @@ class CaptureWorker(BaseThread):
             self._logger.info(
                 MODULE_NAME,
                 f"worker={self._workerId} 采集耗时={captureMs:.2f}ms "
-                f"帧字节=[{byteText}] req={self._requestId or '-'}",
+                f"帧字节=[{byteText}]",
             )
         return tuple(frames)
 
@@ -284,8 +295,19 @@ class CaptureWorker(BaseThread):
     #  @return 无
     #  @note 请求驱动口径：赋值后置位唤醒事件，睡眠中的线程立刻醒来抓一轮
     def setRequestId(self, requestId: str) -> None:
+        if not requestId or self.stopEvent.is_set():
+            return
         with self._requestLock:
-            self._requestId = requestId
+            if requestId in self._requestQueue:
+                self._wakeEvent.set()
+                return
+            if len(self._requestQueue) >= MAX_PENDING_REQUESTS:
+                self._logError(EdgeError(
+                    ErrorCode.CAPTURE,
+                    f"worker-{self._workerId} 请求队列已满，丢弃新请求 {requestId}",
+                ))
+                return
+            self._requestQueue.append(requestId)
         self._wakeEvent.set()
 
     ## @brief 本轮帧落盘：单摄只写一张，双摄左右各写一张（文件名保持不变）
@@ -375,26 +397,31 @@ class CaptureWorker(BaseThread):
     #  @note 每个请求每线程恰好抓一轮、发一次帧回调：相机保持常开（状态与周期帧口径不变），
     #        空闲期零抓帧零落盘零推理；一轮失败有限重试后回睡，由聚合超时降级兜底
     def _captureStream(self) -> None:
-        while not self.stopEvent.is_set():
-            if not self._requestId:
+        ## 停机后仍排空已接受请求，避免入队后静默丢弃
+        while not self.stopEvent.is_set() or self.hasPendingRequest():
+            processingId = self.takeRequestId()
+            if not processingId:
                 ## 无在途请求：睡等新请求唤醒或停机；醒后回到循环头重新判定
                 if not self._waitForWake():
                     return
-                continue
-            processingId = self.takeRequestId()
-            if not processingId:
                 continue
             frames = self._grabWithRetry()
             if frames is not None:
                 self._publishFrames(frames, processingId)
 
-    ## @brief 原子取走当前请求标识；取空后新请求可由下一次 setRequestId 写入
+    ## @brief 查询是否还有未处理请求
+    #  @return 有排队请求返回True
+    def hasPendingRequest(self) -> bool:
+        with self._requestLock:
+            return bool(self._requestQueue)
+
+    ## @brief 原子取走队首请求标识；取空表示当前无请求
     #  @return 当前请求标识，空串表示无请求
     def takeRequestId(self) -> str:
         with self._requestLock:
-            requestId = self._requestId
-            self._requestId = ""
-        return requestId
+            if not self._requestQueue:
+                return ""
+            return self._requestQueue.popleft()
 
     ## @brief 睡眠等待新请求唤醒或停机；超时醒来只查停机，不抓帧
     #  @return 继续运行返回 True；停机返回 False
@@ -402,7 +429,9 @@ class CaptureWorker(BaseThread):
         self._wakeEvent.wait(self._captureIntervalSec)
         if self._wakeEvent.is_set():
             self._wakeEvent.clear()
-        return not self.stopEvent.is_set()
+        if self.stopEvent.is_set():
+            return self.hasPendingRequest()
+        return True
 
     ## @brief 带有限重试的抓一轮：任一路为空按间隔重试，超过次数返回 None 放弃本轮
     #  @return 本轮帧元组；重试耗尽仍取不齐返回 None，该请求由聚合超时降级兜底

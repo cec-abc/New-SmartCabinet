@@ -1,0 +1,662 @@
+智能工具柜边缘机 RK3588 / 麒麟裸板部署手册
+============================================================
+
+适用对象
+------------------------------------------------------------
+1. RK3588 裸板，已安装麒麟 V10 / Ubuntu 20.04+ / Debian 系 Linux。
+2. 板端能通过串口、SSH、VNC 或显示器进入命令行。
+3. 本机电脑与板端通过网线直连，或同接一个路由器。
+4. 生产代码目录包名：edge_prod_rk3588
+
+本手册目标
+------------------------------------------------------------
+1. 板端安装 Python / OpenCV / Numpy / V4L2 工具。
+2. 部署 edge_prod_rk3588 到 /opt/edge-smartcabinet。
+3. 配置板端和本机电脑同一网段。
+4. 配置生产程序监听 0.0.0.0:9000。
+5. 用 systemd 开机自启。
+6. 验证本机电脑能 ping 通板端并连接 9000 端口。
+7. 配置并核对 10 路摄像头稳定绑定。
+
+约定
+------------------------------------------------------------
+下面命令中：
+  APP_DIR=/opt/edge-smartcabinet
+  BOARD_IP=192.168.1.50        板端IP
+  PC_IP=192.168.1.10           本机电脑IP
+  NETMASK=255.255.255.0        子网掩码
+  GATEWAY=192.168.1.1          网关；直连网线时不用网关
+  PORT=9000                    程序TCP端口
+
+如果现场网段不是 192.168.1.x，请全部替换成现场规划IP。
+直连网线建议使用：
+  板端 192.168.1.50
+  电脑 192.168.1.10
+  掩码 255.255.255.0
+  不填网关
+
+交付包
+------------------------------------------------------------
+可直接拷贝的部署包：
+  D:\CFDZ\BYJSJ\New-SmartCabinet\edge_prod_rk3588_部署包_20261221.zip
+
+包内目录：
+  edge_prod_rk3588/
+    RK3588_裸板部署手册.txt                 本手册
+    RK3588_离线部署_1比1命令清单.txt        无网络时按此顺序复制执行
+    requirements_rk3588.txt                 依赖说明
+    start_edge.sh                          板端前台启动脚本
+    edge/                                 运行时代码与现场配置
+
+配套命令清单文件：
+  edge_prod_rk3588\RK3588_离线部署_1比1命令清单.txt
+
+无网络部署原则：
+  1. 本机电脑与板端网线直连，电脑先设192.168.1.10。
+  2. 板端用串口或显示器设192.168.1.50。
+  3. 部署包用U盘拷到板端，不依赖scp和互联网。
+  4. 若板端已有python3/numpy/cv2，可完全离线运行。
+  5. 若板端缺依赖，必须提前在同版本aarch64机器上下载deb，U盘带过去安装。
+
+
+============================================================
+一、板端基础检查
+============================================================
+
+在板端执行：
+
+uname -a
+uname -m
+cat /etc/os-release
+python3 --version || true
+ip addr
+ls -l /dev/video* 2>/dev/null || true
+ls -l /dev/v4l/by-id/ 2>/dev/null || true
+
+确认事项：
+1. uname -m 一般是 aarch64。
+2. Python 版本建议 3.9 或以上。
+3. /dev/video* 能看到摄像头节点。
+4. 如果 /dev/v4l/by-id/ 有内容，优先用 by-id 稳定路径绑定。
+
+
+============================================================
+二、安装系统依赖
+============================================================
+
+板端执行：
+
+sudo apt update
+sudo apt install -y \
+  python3 \
+  python3-pip \
+  python3-venv \
+  python3-numpy \
+  python3-opencv \
+  v4l-utils \
+  iproute2 \
+  net-tools \
+  curl \
+  ca-certificates
+
+检查依赖：
+
+python3 -c "import sys, numpy, cv2; print(sys.version); print('numpy', numpy.__version__); print('opencv', cv2.__version__); print('CAP_V4L2', hasattr(cv2, 'CAP_V4L2'))"
+
+说明：
+1. CAP_V4L2 显示 True 最好。
+2. 即使显示 False，当前代码也能退回 OpenCV 默认后端。
+3. 不建议在 aarch64 上直接 pip 编译 opencv，优先用 apt 包。
+
+
+============================================================
+三、部署代码到板端
+============================================================
+
+方法A：从本机电脑拷贝
+
+先在本机电脑PowerShell执行，确认板端IP可连通：
+
+ping 192.168.1.50
+
+拷贝整个生产包到板端 /tmp：
+
+scp -r .\edge_prod_rk3588\ user@192.168.1.50:/tmp/
+
+如果板端允许root登录：
+
+scp -r .\edge_prod_rk3588\ root@192.168.1.50:/tmp/
+
+板端执行：
+
+sudo mkdir -p /opt/edge-smartcabinet
+sudo cp -a /tmp/edge_prod_rk3588/. /opt/edge-smartcabinet/
+sudo chown -R root:root /opt/edge-smartcabinet
+sudo chmod +x /opt/edge-smartcabinet/start_edge.sh
+
+方法B：U盘拷贝
+
+把 edge_prod_rk3588 整个目录复制到U盘，插入板端后执行：
+
+sudo mkdir -p /opt/edge-smartcabinet
+sudo cp -a /media/usb/edge_prod_rk3588/. /opt/edge-smartcabinet/
+sudo chown -R root:root /opt/edge-smartcabinet
+sudo chmod +x /opt/edge-smartcabinet/start_edge.sh
+
+如果U盘挂载路径不同，先执行：
+
+lsblk
+df -h
+find /media /mnt -maxdepth 3 -type d -name "edge_prod_rk3588" 2>/dev/null
+
+
+============================================================
+四、创建虚拟环境
+============================================================
+
+板端执行：
+
+cd /opt/edge-smartcabinet
+sudo python3 -m venv --system-site-packages .venv
+sudo .venv/bin/python -c "import sys, numpy, cv2; print('venv ok', sys.version.split()[0], numpy.__version__, cv2.__version__)"
+
+如果提示缺少 ensurepip：
+
+sudo apt install -y python3.9-venv || sudo apt install -y python3-venv
+
+如果依赖预检失败，再安装pip备选依赖：
+
+sudo .venv/bin/pip install -r requirements_rk3588.txt
+
+注意：
+1. 优先APT包，pip备选只在缺库时使用。
+2. 若pip安装opencv失败，不要死磕，回到APT方案：
+   sudo apt install -y python3-opencv python3-numpy
+
+
+============================================================
+五、创建运行目录
+============================================================
+
+板端执行：
+
+cd /opt/edge-smartcabinet
+sudo mkdir -p logs output/capture output/recog
+for i in $(seq 1 10); do
+  sudo mkdir -p "output/capture/w${i}" "output/recog/w${i}"
+done
+
+sudo chmod -R 775 logs output
+sudo chmod -R 664 edge/config/*.xml edge/config/config.ini 2>/dev/null || true
+
+
+============================================================
+六、配置摄像头权限
+============================================================
+
+板端执行：
+
+sudo usermod -aG video root || true
+
+如果用独立用户运行，假设用户名为 edge：
+
+sudo useradd -m -s /bin/bash edge 2>/dev/null || true
+sudo usermod -aG video edge
+sudo chown -R edge:edge /opt/edge-smartcabinet
+
+检查摄像头节点：
+
+ls -l /dev/video*
+v4l2-ctl --list-devices
+
+如果当前用户无权限读取摄像头，可临时验证：
+
+sudo -u edge test -r /dev/video0 && echo "camera readable" || echo "camera NOT readable"
+
+若仍不可读，检查是否为root运行，或确认udev/权限组。
+
+
+============================================================
+七、检查摄像头与物理口对应
+============================================================
+
+板端执行：
+
+v4l2-ctl --list-devices
+for p in /dev/v4l/by-id/*; do echo "$p -> $(readlink -f "$p")"; done
+for p in /dev/v4l/by-path/*; do echo "$p -> $(readlink -f "$p")"; done
+
+逐个打开测试：
+
+for i in 0 1 2 3 4 5 6 7 8 9; do
+  echo "=== /dev/video${i} ==="
+  timeout 3 v4l2-ctl -d "/dev/video${i}" --info 2>/dev/null | head -20 || echo "not available"
+done
+
+重要：
+1. /dev/videoN 编号可能重启后变化。
+2. 稳定绑定优先填 /dev/v4l/by-id/... 路径。
+3. 必须先确认哪个物理柜内相机对应哪个 by-id 节点，再写配置。
+
+
+============================================================
+八、配置稳定相机绑定
+============================================================
+
+配置文件：
+
+/opt/edge-smartcabinet/edge/config/config.ini
+
+当前默认：
+
+camera_indices = 0,1,2,3,4,5,6,7,8,9
+camera_identity_1 =
+camera_identity_2 =
+...
+camera_identity_10 =
+
+方式A：先用数字索引跑通
+
+保持 identity 为空即可。程序会打开：
+  CAM1 -> /dev/video0
+  CAM2 -> /dev/video1
+  ...
+  CAM10 -> /dev/video9
+
+方式B：稳定路径绑定，推荐生产使用
+
+先确认 by-id：
+
+ls -l /dev/v4l/by-id/
+for p in /dev/v4l/by-id/*; do echo "$p -> $(readlink -f "$p")"; done
+
+编辑配置：
+
+sudo nano /opt/edge-smartcabinet/edge/config/config.ini
+
+示例，路径必须替换为现场实际值：
+
+camera_identity_1 = /dev/v4l/by-id/usb-xxxx-video-index0
+camera_identity_2 = /dev/v4l/by-id/usb-yyyy-video-index0
+
+说明：
+1. 绑定的CAM编号对应逻辑路号，不一定要等于 /dev/videoN。
+2. 当前geometry.xml中已标定的货位主要在CAM1/CAM2，务必把柜内相机绑定到CAM1/CAM2。
+3. 固定路径不存在时，程序会标记该CAM离线；插回后自动恢复。
+
+
+============================================================
+九、配置TCP监听地址
+============================================================
+
+生产包已配置：
+
+[tcp]
+host = 0.0.0.0
+port = 9000
+
+板端确认：
+
+grep -n "^host\|^port" /opt/edge-smartcabinet/edge/config/config.ini
+
+如果看到 host = 127.0.0.1，必须改为 0.0.0.0：
+
+sudo sed -i 's/^host[[:space:]]*=.*/host = 0.0.0.0/' /opt/edge-smartcabinet/edge/config/config.ini
+
+原因：
+127.0.0.1 只允许板端本机访问；本机电脑要连接板端，必须监听 0.0.0.0。
+
+
+============================================================
+十、网络配置：板端和本机电脑同一网段
+============================================================
+
+------------------------------------------------------------
+方案A：网线直连，推荐现场调试
+------------------------------------------------------------
+
+板端设置静态IP 192.168.1.50，无网关。
+
+板端执行：
+
+IFACE=$(ip -o route get 1.1.1.1 2>/dev/null | awk '{print $5; exit}')
+if [ -z "$IFACE" ]; then IFACE=$(ip -o link show | awk -F': ' '$2 !~ /^lo/ {print $2; exit}'); fi
+echo "IFACE=$IFACE"
+
+CON=$(nmcli -t -f NAME,TYPE,DEVICE con show --active 2>/dev/null | awk -F: -v d="$IFACE" '$3==d {print $1; exit}')
+if [ -z "$CON" ]; then CON="edge-static-$IFACE"; sudo nmcli con add type ethernet ifname "$IFACE" con-name "$CON"; fi
+
+sudo nmcli con mod "$CON" ipv4.addresses 192.168.1.50/24
+sudo nmcli con mod "$CON" ipv4.gateway ""
+sudo nmcli con mod "$CON" ipv4.dns ""
+sudo nmcli con mod "$CON" ipv4.method manual
+sudo nmcli con mod "$CON" connection.autoconnect yes
+sudo nmcli con up "$CON"
+
+ip addr show "$IFACE"
+
+本机电脑Windows设置静态IP 192.168.1.10。
+
+Windows PowerShell管理员执行，先查看网卡名：
+
+Get-NetAdapter
+
+假设网卡名为“以太网”，执行：
+
+netsh interface ip set address name="以太网" static 192.168.1.10 255.255.255.0
+
+如果填错想恢复DHCP：
+
+netsh interface ip set address name="以太网" dhcp
+
+验证：
+
+板端执行：
+
+ping -c 4 192.168.1.10
+
+本机电脑PowerShell执行：
+
+ping 192.168.1.50
+Test-NetConnection 192.168.1.50 -Port 9000
+
+------------------------------------------------------------
+方案B：板端和电脑接同一个路由器
+------------------------------------------------------------
+
+板端静态IP，带网关：
+
+IFACE=$(ip -o route get 1.1.1.1 2>/dev/null | awk '{print $5; exit}')
+CON=$(nmcli -t -f NAME,TYPE,DEVICE con show --active 2>/dev/null | awk -F: -v d="$IFACE" '$3==d {print $1; exit}')
+if [ -z "$CON" ]; then CON="edge-static-$IFACE"; sudo nmcli con add type ethernet ifname "$IFACE" con-name "$CON"; fi
+
+sudo nmcli con mod "$CON" ipv4.addresses 192.168.1.50/24
+sudo nmcli con mod "$CON" ipv4.gateway 192.168.1.1
+sudo nmcli con mod "$CON" ipv4.dns "114.114.114.114 8.8.8.8"
+sudo nmcli con mod "$CON" ipv4.method manual
+sudo nmcli con mod "$CON" connection.autoconnect yes
+sudo nmcli con up "$CON"
+
+本机电脑保持路由器分配的DHCP地址即可，只要和 192.168.1.50 同网段。
+
+验证：
+
+ping -c 4 192.168.1.1
+ping -c 4 本机电脑IP
+
+------------------------------------------------------------
+方案C：如果系统没有nmcli
+------------------------------------------------------------
+
+查看是否有 netplan：
+
+ls /etc/netplan/
+
+如有 YAML 文件，编辑：
+
+sudo nano /etc/netplan/99-edge-static.yaml
+
+写入，注意缩进：
+
+network:
+  version: 2
+  ethernets:
+    eth0:
+      dhcp4: false
+      addresses: [192.168.1.50/24]
+      gateway4: 192.168.1.1
+      nameservers:
+        addresses: [114.114.114.114, 8.8.8.8]
+
+直连网线时删除 gateway4 和 nameservers 两行。
+
+应用：
+
+sudo netplan apply
+
+如果 eth0 不是实际网卡名，先执行：
+
+ip link
+
+
+============================================================
+十一、防火墙放行9000端口
+============================================================
+
+如果板端启用 firewalld：
+
+sudo systemctl is-active firewalld
+sudo firewall-cmd --permanent --add-port=9000/tcp
+sudo firewall-cmd --reload
+
+如果板端启用 ufw：
+
+sudo ufw allow 9000/tcp
+sudo ufw status
+
+如果只是现场内网调试，也可以临时关闭防火墙，但生产不建议：
+
+sudo systemctl stop firewalld
+
+
+============================================================
+十二、前台启动验证
+============================================================
+
+先不要直接上systemd，先前台启动看日志：
+
+cd /opt/edge-smartcabinet
+PYTHON_BIN=/opt/edge-smartcabinet/.venv/bin/python ./start_edge.sh
+
+正常现象：
+1. 打印依赖预检通过。
+2. 打印V4L2节点。
+3. 打印摄像头稳定绑定。
+4. 打印采集分辨率请求。
+5. 打印TCP链路启动。
+6. 程序保持运行。
+
+检查监听端口：
+
+ss -lntp | grep 9000
+
+查看最新日志：
+
+tail -f /opt/edge-smartcabinet/logs/ALL_*.log
+
+停止前台程序：
+
+Ctrl+C
+
+
+============================================================
+十三、配置systemd开机自启
+============================================================
+
+创建服务文件：
+
+sudo tee /etc/systemd/system/edge-smartcabinet.service >/dev/null <<'EOF'
+[Unit]
+Description=Smart Cabinet Edge Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/edge-smartcabinet
+Environment=PYTHONPATH=/opt/edge-smartcabinet
+Environment=PYTHONUTF8=1
+Environment=PYTHONIOENCODING=utf-8
+ExecStart=/opt/edge-smartcabinet/.venv/bin/python -m edge.main
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+启用服务：
+
+sudo systemctl daemon-reload
+sudo systemctl enable edge-smartcabinet
+sudo systemctl start edge-smartcabinet
+
+查看状态：
+
+sudo systemctl status edge-smartcabinet --no-pager
+
+查看日志：
+
+journalctl -u edge-smartcabinet -f
+
+停止/重启：
+
+sudo systemctl stop edge-smartcabinet
+sudo systemctl restart edge-smartcabinet
+
+
+============================================================
+十四、本机电脑连接验证
+============================================================
+
+Windows PowerShell执行：
+
+ping 192.168.1.50
+Test-NetConnection 192.168.1.50 -Port 9000
+Get-NetTCPConnection -State Listen | findstr 9000
+
+如果 Test-NetConnection 的 TcpTestSucceeded 为 True，说明网络和服务端口正常。
+
+板端执行：
+
+ss -lntp | grep 9000
+tail -f /opt/edge-smartcabinet/logs/ALL_*.log
+
+如果上位机软件需要改IP，把目标IP改成：
+
+192.168.1.50
+端口：
+
+9000
+
+
+============================================================
+十五、常见故障处理
+============================================================
+
+1. 本机电脑ping不通板端
+
+板端检查：
+
+ip addr
+ip route
+ping 本机电脑IP
+
+本机电脑检查：
+
+ipconfig
+ping 192.168.1.50
+
+可能原因：
+  IP不在同一网段；
+  网线/网口异常；
+  防火墙拦截ICMP；
+  网卡名配置错；
+  直连时电脑没有设置192.168.1.10。
+
+2. Test-NetConnection端口失败
+
+板端检查：
+
+ss -lntp | grep 9000
+sudo systemctl status edge-smartcabinet --no-pager
+journalctl -u edge-smartcabinet -n 100 --no-pager
+
+重点确认 config.ini：
+
+host = 0.0.0.0
+port = 9000
+
+3. 摄像头全部offline
+
+板端检查：
+
+ls -l /dev/video*
+v4l2-ctl --list-devices
+journalctl -u edge-smartcabinet -n 200 --no-pager | grep -i "相机\|摄像头\|video"
+
+处理：
+  确认摄像头接好；
+  确认用户有video权限；
+  确认camera_indices或camera_identity配置正确；
+  用v4l2-ctl逐个确认节点。
+
+4. 重启后相机顺序变了
+
+处理：
+  不要用/dev/videoN；
+  改用/dev/v4l/by-id/...稳定路径；
+  填到camera_identity_1..10。
+
+5. 程序启动报“已有实例运行”
+
+板端执行：
+
+ps -ef | grep "edge.main" | grep -v grep
+sudo systemctl stop edge-smartcabinet
+rm -f /opt/edge-smartcabinet/edge_runtime.lock
+
+再启动。
+
+6. 日志一直写同一个0001文件
+
+确认已经同步当前生产代码：
+
+grep -n "nextSequence" /opt/edge-smartcabinet/edge/infra/log_manager.py
+
+如果没有，说明代码还是旧包，需要重新拷贝生产包。
+
+7. 配置目录权限问题
+
+板端执行：
+
+sudo chown -R root:root /opt/edge-smartcabinet
+sudo chmod -R 775 /opt/edge-smartcabinet/logs /opt/edge-smartcabinet/output
+sudo chmod -R 664 /opt/edge-smartcabinet/edge/config/*.xml /opt/edge-smartcabinet/edge/config/config.ini
+
+
+============================================================
+十六、最终验收清单
+============================================================
+
+板端执行：
+
+sudo systemctl is-active edge-smartcabinet
+ss -lntp | grep 9000
+tail -f /opt/edge-smartcabinet/logs/ALL_*.log
+v4l2-ctl --list-devices
+
+本机电脑执行：
+
+ping 192.168.1.50
+Test-NetConnection 192.168.1.50 -Port 9000
+
+上位机软件：
+  目标IP = 192.168.1.50
+  端口 = 9000
+
+周期帧：
+  应能收到 periodic 帧。
+
+识别请求：
+  应能收到 recognize_ack。
+
+摄像头状态：
+  周期帧里 CAM1/CAM2 应为 ok；
+  其它没接的相机为 offline。
+
+如果以上都通过，部署完成。

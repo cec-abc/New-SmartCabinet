@@ -74,8 +74,6 @@ SAMPLE_REQUEST_ID: str = "req-sim-0001"
 SAMPLE_SAVE_DIR: str = "./capture/w1"
 ## @brief 识别线程用的 ROI 配置
 SAMPLE_ROI_CONFIG: dict[str, object] = {"roi1": "A-01-05"}
-## @brief 识别线程用的类别映射表
-SAMPLE_CLASS_ITEM_MAP: dict[str, str] = {"torx": "C01-T0007"}
 ## @brief 识别线程用的 ROI 绑定表
 SAMPLE_ROI_BIND_MAP: dict[str, str] = {"roi1": "C01-T0007"}
 ## @brief 识别线程用的对照表行；生产链路按对照表逐行出条目
@@ -222,7 +220,7 @@ def runProductionAck(detections: list[DetectionItem]) -> ProtocolFrame:
         1, SAMPLE_REQUEST_ID, SAMPLE_SAVE_DIR,
         FakeRecognitionEngine(detections), FakeLogger(),
         onResult, onError,
-        SAMPLE_ROI_CONFIG, SAMPLE_CLASS_ITEM_MAP, SAMPLE_ROI_BIND_MAP,
+        SAMPLE_ROI_CONFIG, SAMPLE_ROI_BIND_MAP,
         SAMPLE_INFER_TIMEOUT_SEC, directRunner, fixedFrames,
         SAMPLE_ROI_ROWS, SampleStitcher(),
     )

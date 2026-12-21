@@ -41,14 +41,14 @@ def testExactMatchReturnsNoneWithFullConfidence() -> None:
     assert result == ClassifyResult(ALERT_NONE, 1.0)
 
 
-# 对应验收项 e2-1：有效码逐位有差异 → misplaced 且置信度等于匹配位数 / 5
+# 对应验收项 e2-1：有效码逐位有差异 → misplaced 且置信度等于匹配位数 / 5（6色口径用0~5替换旧码6~9）
 def testValidMismatchReturnsMisplacedWithMatchRatio() -> None:
     cases: tuple[tuple[tuple[int, ...], float], ...] = (
-        ((9, 2, 3, 4, 5), 0.8),
-        ((9, 8, 3, 4, 5), 0.6),
-        ((9, 8, 7, 4, 5), 0.4),
-        ((9, 8, 7, 6, 5), 0.2),
-        ((9, 8, 7, 6, 0), 0.0),
+        ((0, 2, 3, 4, 5), 0.8),
+        ((0, 1, 3, 4, 5), 0.6),
+        ((0, 1, 2, 4, 5), 0.4),
+        ((0, 1, 2, 3, 5), 0.2),
+        ((0, 1, 2, 3, 4), 0.0),
     )
     for actual, expectedConfidence in cases:
         result = classifyRingCode(actual, EXPECTED)
@@ -84,12 +84,12 @@ def testOutOfRangeCodeReturnsLowConfidence() -> None:
         assert result.confidence == CONFIDENCE_MIN
 
 
-# 对应验收项 e2-1：匹配率低于注入门槛 → low_confidence 且保留实际匹配率
-def testBelowThresholdReturnsLowConfidenceWithRealRatio() -> None:
+# 对应验收项 e2-1：有效错码即使匹配率低于门槛也归 misplaced，保留匹配率
+def testBelowThresholdValidMismatchStillMisplaced() -> None:
     result = classifyRingCode(
-        (9, 2, 3, 4, 5), EXPECTED, confidenceMin=0.9,
+        (0, 2, 3, 4, 5), EXPECTED, confidenceMin=0.9,
     )
-    assert result.alertType == ALERT_LOW_CONFIDENCE
+    assert result.alertType == ALERT_MISPLACED
     assert result.confidence == 0.8
 
 

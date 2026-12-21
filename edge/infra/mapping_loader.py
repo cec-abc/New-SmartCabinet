@@ -16,6 +16,8 @@ from edge.infra.color_code_constants import WILDCARD_CODE
 
 ## @brief 支持的映射表版本号
 SUPPORTED_VERSION: str = "1"
+## @brief 货位号 A- 前缀
+POSITION_PREFIX: str = "A-"
 ## @brief 货位号格式：层号-位置号，去 A- 前缀
 POSITION_PATTERN: re.Pattern[str] = re.compile(r"^\d{2}-\d{2}$")
 ## @brief 色号数量
@@ -24,6 +26,22 @@ CODE_COUNT: int = 5
 MIN_CODE: int = 0
 ## @brief 色号上界：只用0~5六色编码
 MAX_CODE: int = 5
+
+
+## @brief 去除A-前缀并校验货位号格式
+#  @param position 原始货位号
+#  @return 两位层号-两位位置号形式的货位号
+#  @raises EdgeError 格式非法时抛出，code=CONFIG
+def normalizePosition(position: str) -> str:
+    normalized = position.strip()
+    if normalized.startswith(POSITION_PREFIX):
+        normalized = normalized[len(POSITION_PREFIX):]
+    if POSITION_PATTERN.fullmatch(normalized) is None:
+        raise EdgeError(
+            ErrorCode.CONFIG,
+            f"货位号格式非法: {position}，应为 01-01（可带 A- 前缀）",
+        )
+    return normalized
 
 
 ## @brief 单条映射项：货位号、工具编号与 5 个色号

@@ -146,7 +146,7 @@ def buildSingleCameraItems(rows: list[RoiBindingRow], saveDir: Path) -> list[Ack
         1, "req-single-0001", str(saveDir),
         FakeRecognitionEngine([]), FakeLogger(),
         ignoreSingleWorkerResult, ignoreSingleWorkerError,
-        {}, {}, {}, SINGLE_INFER_TIMEOUT_SEC,
+        {}, {}, SINGLE_INFER_TIMEOUT_SEC,
         directInference, placeholderFrames,
         rows, DegradedFrameStitcher(), (SINGLE_FRAME_BYTES,),
     )

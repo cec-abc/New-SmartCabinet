@@ -71,7 +71,7 @@ def makeWorker(cropRect: tuple[float, float, float, float] | None,
     return RecognitionWorker(
         1, "req-crop-001", "", FakeEngine(), FakeLogger(),
         lambda *args: None, lambda *args: None,
-        {}, {}, {}, 3.0, lambda task, timeout: task(), lambda *args: (b"", b""),
+        {}, {}, 3.0, lambda task, timeout: task(), lambda *args: (b"", b""),
         roiBindingRows=[makeRow()],
         stitcher=Cv2FrameStitcher(FakeLogger()),
         frames=(makeFrameBytes(),),
@@ -144,7 +144,7 @@ def testStitchModeStillInferenceOnceOnPanorama() -> None:
     worker = RecognitionWorker(
         1, "req-stitch-001", "", FakeEngine(), FakeLogger(),
         lambda *args: None, lambda *args: None,
-        {}, {}, {}, 3.0, lambda task, timeout: task(), lambda *args: (b"", b""),
+        {}, {}, 3.0, lambda task, timeout: task(), lambda *args: (b"", b""),
         roiBindingRows=[makeRow()],
         stitcher=Cv2FrameStitcher(FakeLogger()),
         frames=(left, right),

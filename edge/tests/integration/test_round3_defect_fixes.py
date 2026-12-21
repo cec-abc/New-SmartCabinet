@@ -22,7 +22,6 @@ from edge.modules.recognition.recognition_utils import (
     boxOf,
     detectionsInRoi,
     isBoxFullyInsideRoi,
-    matchMarker,
 )
 from edge.modules.recognition.recognition_yolo_engine import (
     DEFAULT_NMS_IOU_THRESHOLD,
@@ -449,7 +448,7 @@ def test_dropped_frames_are_counted_and_logged_by_threshold() -> None:
     controller = RecognitionController(
         FakeRecognitionEngine([{"className": "tool", "confidence": 0.93}]),
         "model.bin", ["dir1"], FakeRecognitionSink(), logger,
-        {}, {}, {}, TEST_TIMEOUT_SEC, directRunner, fixedFrames,
+        {}, {}, TEST_TIMEOUT_SEC, directRunner, fixedFrames,
         list(SAMPLE_ROWS), BlockingStitcher(barrier),
     )
     controller.init()
@@ -466,64 +465,6 @@ def test_dropped_frames_are_counted_and_logged_by_threshold() -> None:
 
     barrier.wait(timeout=3.0)
     controller.stop()
-
-
-## @brief 对应 A5：类别组合表优先于单标志直映，两张表并存不打架
-def test_class_item_map_takes_priority_over_single_marker() -> None:
-    comboMap: dict[frozenset[str], str] = {frozenset({"person", "surfboard"}): "滑板人偶"}
-
-    ## 组合命中优先
-    detected, confidence = matchMarker(
-        [
-            {"className": "person", "confidence": 0.91},
-            {"className": "surfboard", "confidence": 0.83},
-        ],
-        "滑板人偶", comboMap,
-    )
-    assert detected is True
-    ## 组合识别取最低置信度，防止单项高分带过整组合
-    assert confidence == 0.83
-
-    ## 组合查不到时退回单标志直映
-    detected, confidence = matchMarker(
-        [{"className": "torx", "confidence": 0.88}], "torx", comboMap,
-    )
-    assert detected is True
-    assert confidence == 0.88
-
-    ## 组合名与标志名对不上时不误判
-    detected, _confidence = matchMarker(
-        [{"className": "person", "confidence": 0.91}], "滑板人偶", comboMap,
-    )
-    assert detected is False
-
-
-## @brief 对应 A5（补充）：区域里有杂物也命中组合，必需 class 齐了就算
-def test_combo_hit_ignores_other_classes() -> None:
-    comboMap: dict[frozenset[str], str] = {frozenset({"hammer", "red_label"}): "mk_8822"}
-
-    ## 榔头 + 红标签齐全，区域里另有杂物类，仍应命中
-    detected, confidence = matchMarker(
-        [
-            {"className": "hammer", "confidence": 0.90},
-            {"className": "red_label", "confidence": 0.85},
-            {"className": "background_junk", "confidence": 0.70},
-        ],
-        "mk_8822", comboMap,
-    )
-    assert detected is True
-    ## 组合取最低；杂物类不参与匹配，不拉低结果
-    assert confidence == 0.85
-
-    ## 只差红标签（缺必需 class），即便有杂物也不命中
-    detected, _confidence = matchMarker(
-        [
-            {"className": "hammer", "confidence": 0.90},
-            {"className": "background_junk", "confidence": 0.70},
-        ],
-        "mk_8822", comboMap,
-    )
-    assert detected is False
 
 
 ## @brief 对应新几何判定：检测框完全在 ROI 内才计入，跨边界不计

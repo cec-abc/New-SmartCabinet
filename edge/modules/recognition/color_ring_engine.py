@@ -44,6 +44,7 @@ from edge.modules.recognition.recognition_utils import (
     TOOL_ID_FIELD,
     AckItem,
     buildAckItem,
+    wireAlertType,
 )
 
 if TYPE_CHECKING:
@@ -503,7 +504,9 @@ class ColorRingEngine(IRecognitionEngine):
         except EdgeError:
             return []
         return [
-            buildAckItem(position.position, "", CONFIDENCE_MIN, ALERT_UNKNOWN)
+            buildAckItem(
+                position.position, "", CONFIDENCE_MIN, wireAlertType(ALERT_UNKNOWN),
+            )
             for position in camera.positions
             if position.isCalibration
         ]

@@ -4,7 +4,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from threading import Event, Lock
+from threading import Event, Lock, RLock
 from time import monotonic
 from typing import Any
 
@@ -49,8 +49,8 @@ REAL_CAPTURE_ATTEMPTS: int = 3
 REAL_CAPTURE_RETRY_SEC: float = 0.05
 ## @brief 真实抓帧重试共用的等待对象；只做短超时等待，不置位，也不参与线程停机
 RETRY_WAIT_EVENT: Event = Event()
-## @brief 连续成功取帧达到该次数才把通信状态恢复为正常，避免单帧抖动误报恢复
-COMM_RECOVERY_FRAMES: int = 3
+## @brief 连续成功取帧达到该次数才把通信状态恢复为正常；现场要求插回后立即可用，取一帧即恢复
+COMM_RECOVERY_FRAMES: int = 1
 
 ## @brief 帧读取回调，真实采集后端由上层注入，本模块不引入硬件依赖
 FrameReader = Callable[[], "FrameImage | None"]
@@ -58,10 +58,23 @@ FrameReader = Callable[[], "FrameImage | None"]
 FocusPropertySetter = Callable[[int, float], None]
 ## @brief 可达性探测回调；返回 True 表示设备真的能打开并发图
 ReachabilityProbe = Callable[[], bool]
+## @brief 设备地址重解析回调；返回本次打开应使用的实际地址
+AddressResolver = Callable[[], str]
 
 
-## @brief 载入图像处理库的日志级别接口；缺库或缺接口时返回 None
-#  @return 日志接口模块；不可用时返回 None
+## @brief 打开图像处理库采集句柄；后端常量缺失时退回默认后端
+#  @param imageLibrary 图像处理库模块
+#  @param target 设备地址：Windows为数字索引，Linux为/dev/video节点
+#  @param backendName 后端常量名：CAP_DSHOW 或 CAP_V4L2
+#  @return 采集句柄
+def openImageCapture(imageLibrary: Any, target: Any, backendName: str) -> Any:
+    backend = getattr(imageLibrary, backendName, None)
+    if backend is None:
+        ## 麒麟系统自带OpenCV可能未暴露后端常量，默认后端通常仍可选择V4L2
+        return imageLibrary.VideoCapture(target)
+    return imageLibrary.VideoCapture(target, backend)
+
+
 ## @brief 把 OpenCV FOURCC 整数还原成四个字符
 #  @param fourccValue OpenCV CAP_PROP_FOURCC 回值
 #  @return 可读四字符；无法还原返回十六进制
@@ -76,6 +89,8 @@ def fourccText(fourccValue: object) -> str:
     return f"0x{value:08X}"
 
 
+## @brief 载入图像处理库的日志级别接口；缺库或缺接口时返回 None
+#  @return 日志接口模块；不可用时返回 None
 def _loadImageLibraryLogging() -> Any | None:
     try:
         ## 图像处理库是可选依赖，只能在函数体内导入
@@ -110,6 +125,20 @@ def quietImageLibraryLog() -> Iterator[None]:
                 pass
 
 
+## @brief 将设备标记为通信失败；设备未提供该能力时跳过
+#  @param device 摄像头设备或测试桩
+#  @return 无
+#  @note 单路标记失败不能挡住其它路，异常在此处收敛
+def markCameraCommFailed(device: object) -> None:
+    marker = getattr(device, "markCommFailed", None)
+    if not callable(marker):
+        return
+    try:
+        marker()
+    except Exception:
+        return
+
+
 ## @brief 摄像头设备实现；帧来源、关闭动作与对焦、变焦写入全部构造注入
 class CameraDevice(ICameraDevice, ICameraFocus):
     ## @brief 构造设备
@@ -119,12 +148,14 @@ class CameraDevice(ICameraDevice, ICameraFocus):
     #  @param logger 可选日志器
     #  @param focusPropertySetter 对焦属性写入回调，持有真实采集句柄的上层注入
     #  @param reachabilityProbe 可达性探测回调，为空表示不探测，设备可达性无法确认
+    #  @param addressResolver 地址重解析回调；热插拔后按稳定身份重新找当前设备地址
     #  @param frameSource 帧来源，固定 camera
     #  @return 无
     def __init__(self, deviceAddr: str, backend: str, frameReader: FrameReader | None,
                  logger: ILogger | None = None,
                  focusPropertySetter: FocusPropertySetter | None = None,
                  reachabilityProbe: ReachabilityProbe | None = None,
+                 addressResolver: AddressResolver | None = None,
                  frameSource: str = FRAME_SOURCE_CAMERA,
                  frameWidth: int = 0,
                  frameHeight: int = 0,
@@ -141,6 +172,8 @@ class CameraDevice(ICameraDevice, ICameraFocus):
         self._focusPropertySetter: FocusPropertySetter | None = focusPropertySetter
         ## @brief 可达性探测回调
         self._reachabilityProbe: ReachabilityProbe | None = reachabilityProbe
+        ## @brief 地址重解析回调；热插拔后用于重新定位同一稳定身份的设备
+        self._addressResolver: AddressResolver | None = addressResolver
         ## @brief 帧来源
         self._frameSource: str = frameSource
         ## @brief 请求的采集宽度；0 表示不设置、用相机驱动默认档
@@ -167,24 +200,47 @@ class CameraDevice(ICameraDevice, ICameraFocus):
         self._zoomPosition: float = ZOOM_POSITION_MIN
         ## @brief 是否已成功下发过对焦指令，供状态快照判断对焦是否生效
         self._focusApplied: bool = False
+        ## @brief 设备IO状态锁；保护句柄、打开标志和通信状态，避免采集与巡检抢同一句柄
+        self._ioLock: RLock = RLock()
 
     ## @brief 打开设备；真实帧源时建立采集句柄，探测到设备不可达时按采集失败阻断
     #  @return 无
     #  @raises EdgeError 设备不可达或未装图像处理库时抛出，code=CAPTURE
     def open(self) -> None:
         startedAt = monotonic()
-        self.confirmReachable()
-        ## 注入帧读取器（测试桩）时不碰真实采集句柄；生产 frameReader 为 None 才真开
-        if self._frameReader is None:
-            self.openDeviceCapture()
-        self._opened = True
-        self._everOpened = True
+        with self._ioLock:
+            if self._opened and (
+                self._frameReader is not None or self._capture is not None
+            ):
+                return
+            resolvedAddr = self._resolveDeviceAddress()
+            self.confirmReachable()
+            ## 已有句柄先释放，避免拔插后旧句柄挡住新设备
+            self.releaseDeviceCapture()
+            ## 注入帧读取器（测试桩）时不碰真实采集句柄；生产 frameReader 为 None 才真开
+            if self._frameReader is None:
+                self.openDeviceCapture(resolvedAddr)
+            self._opened = True
+            self._everOpened = True
         if self._logger is not None:
             elapsedMs = (monotonic() - startedAt) * MILLISECONDS_PER_SECOND
             self._logger.info(
                 MODULE_NAME,
                 f"摄像头 {self._deviceAddr} 打开耗时={elapsedMs:.2f}ms",
             )
+
+    ## @brief 解析本次打开使用的实际地址；无回调时沿用构造地址
+    #  @return 当前设备地址
+    def _resolveDeviceAddress(self) -> str:
+        resolver = self._addressResolver
+        if resolver is None:
+            return self._deviceAddr
+        resolved = str(resolver() or "").strip()
+        if not resolved:
+            raise EdgeError(
+                ErrorCode.CAPTURE, f"稳定身份对应的设备当前不存在: {self._deviceAddr}",
+            )
+        return resolved
 
     ## @brief 探测设备是否真的可达；探测不到就按不可达处理
     #  @return 无
@@ -202,31 +258,32 @@ class CameraDevice(ICameraDevice, ICameraFocus):
     ## @brief 建立真实采集句柄；Linux 走固定路径 + CAP_V4L2，Windows 走数字索引 + CAP_DSHOW
     #  @return 无
     #  @raises EdgeError 未装图像处理库、地址非法或打开失败时抛出，code=CAPTURE
-    def openDeviceCapture(self) -> None:
+    def openDeviceCapture(self, deviceAddr: str | None = None) -> None:
         imageLibrary = self._loadImageLibrary()
+        targetAddr = deviceAddr if deviceAddr is not None else self._deviceAddr
         if self._backend == BACKEND_V4L2:
             ## 麒麟 / RK3588：设备地址形如 /dev/video0，按节点 + V4L2 后端打开
             with quietImageLibraryLog():
-                capture = imageLibrary.VideoCapture(self._deviceAddr, imageLibrary.CAP_V4L2)
+                capture = openImageCapture(imageLibrary, targetAddr, "CAP_V4L2")
             if not capture.isOpened():
                 capture.release()
-                raise EdgeError(ErrorCode.CAPTURE, f"摄像头打开失败: {self._deviceAddr}")
+                raise EdgeError(ErrorCode.CAPTURE, f"摄像头打开失败: {targetAddr}")
             self._applyFrameSize(capture, imageLibrary)
             self.releaseDeviceCapture()
             self._capture = capture
             return
         try:
-            index = int(self._deviceAddr)
+            index = int(targetAddr)
         except ValueError as error:
             raise EdgeError(
-                ErrorCode.CAPTURE, f"真实采集需要数字索引: {self._deviceAddr}",
+                ErrorCode.CAPTURE, f"真实采集需要数字索引: {targetAddr}",
             ) from error
         ## 打开相机这一小段压掉图像处理库的原生日志，没接相机时也不刷屏
         with quietImageLibraryLog():
-            capture = imageLibrary.VideoCapture(index, imageLibrary.CAP_DSHOW)
+            capture = openImageCapture(imageLibrary, index, "CAP_DSHOW")
         if not capture.isOpened():
             capture.release()
-            raise EdgeError(ErrorCode.CAPTURE, f"摄像头打开失败: {self._deviceAddr}")
+            raise EdgeError(ErrorCode.CAPTURE, f"摄像头打开失败: {targetAddr}")
         self._applyFrameSize(capture, imageLibrary)
         self.releaseDeviceCapture()
         self._capture = capture
@@ -265,11 +322,12 @@ class CameraDevice(ICameraDevice, ICameraFocus):
     #  @return JPEG 图像字节
     #  @raises EdgeError 设备未打开或抓帧失败时抛出，code=CAPTURE
     def readFrame(self) -> FrameImage | None:
-        if not self._opened:
-            raise EdgeError(ErrorCode.CAPTURE, f"摄像头未打开: {self._deviceAddr}")
-        if self._frameReader is not None:
-            return self._frameReader()
-        return self.grabDeviceFrame()
+        with self._ioLock:
+            if not self._opened:
+                raise EdgeError(ErrorCode.CAPTURE, f"摄像头未打开: {self._deviceAddr}")
+            if self._frameReader is not None:
+                return self._frameReader()
+            return self.grabDeviceFrame()
 
     ## @brief 真实抓一帧并编码成 JPEG 字节；抓不到就明确报错，不静默返回空
     #  @return JPEG 图像字节
@@ -289,82 +347,142 @@ class CameraDevice(ICameraDevice, ICameraFocus):
                 ## 首帧可能因设备刚起流而失败，短等一下再试；复用等待对象，不每帧新建
                 RETRY_WAIT_EVENT.wait(REAL_CAPTURE_RETRY_SEC)
             if frame is None:
-                self.markCommFailed()
+                self._markCommFailedAndInvalidate()
                 raise EdgeError(ErrorCode.CAPTURE, f"取图失败: {self._deviceAddr}")
             encodedOk, encoded = imageLibrary.imencode(JPEG_EXTENSION, frame)
         except EdgeError:
             raise
         except Exception as error:
             ## 图像库异常都按通信失败处理并转业务异常；cv2.error 拔线典型异常在此兜底
-            self.markCommFailed()
+            self._markCommFailedAndInvalidate()
             raise EdgeError(
                 ErrorCode.CAPTURE, f"取图失败: {self._deviceAddr}: {error}",
             ) from error
         if not encodedOk:
-            self.markCommFailed()
+            self._markCommFailedAndInvalidate()
             raise EdgeError(ErrorCode.CAPTURE, f"帧编码失败: {self._deviceAddr}")
         self._everCaptured = True
         self.markCommSuccess()
         return bytes(encoded.tobytes())
 
+    ## @brief 检查稳定身份是否仍在线；身份消失立即离线并释放句柄
+    #  @return True表示身份仍存在；False表示已拔线或身份不可达
+    def probeIdentityPresence(self) -> bool:
+        resolver = self._addressResolver
+        if resolver is None:
+            return True
+        try:
+            resolved = str(resolver() or "").strip()
+        except Exception:
+            self._markCommFailedAndInvalidate()
+            return False
+        if not resolved:
+            self._markCommFailedAndInvalidate()
+            return False
+        with self._ioLock:
+            self._deviceAddr = resolved
+        return True
+
+    ## @brief 标记通信失败并释放失效句柄，让采集线程下一轮能立即重开
+    #  @return 无
+    def _markCommFailedAndInvalidate(self) -> None:
+        with self._ioLock:
+            self._commOk = False
+            self._commRecoveryCount = 0
+            self._opened = False
+            self.releaseDeviceCapture()
+
+    ## @brief 采集中健康探测：读一帧确认设备仍在线，不另开句柄
+    #  @return True 表示设备可取帧；False 表示已拔线或失效
+    #  @note isOpened() 在拔线后可能仍为真，所以必须实际读帧；设备IO锁保证与采集取帧串行
+    def probeOpenHandle(self) -> bool:
+        with self._ioLock:
+            if not self._opened or self._capture is None:
+                self._commOk = False
+                self._commRecoveryCount = 0
+                self._opened = False
+                return False
+            if self._frameReader is not None:
+                return True
+            try:
+                grabbed, raw = self._capture.read()
+            except Exception:
+                grabbed, raw = False, None
+            if grabbed and raw is not None:
+                self._everCaptured = True
+                self.markCommSuccess()
+                return True
+            self._commOk = False
+            self._commRecoveryCount = 0
+            self._opened = False
+            self.releaseDeviceCapture()
+            return False
+
     ## @brief 释放真实采集句柄，重复调用安全
     #  @return 无
     def releaseDeviceCapture(self) -> None:
-        if self._capture is not None:
-            self._capture.release()
-            self._capture = None
+        with self._ioLock:
+            if self._capture is not None:
+                self._capture.release()
+                self._capture = None
 
     ## @brief 关闭设备；真实帧源同时释放采集句柄
     #  @return 无
     def close(self) -> None:
-        self.releaseDeviceCapture()
-        self._opened = False
+        with self._ioLock:
+            self.releaseDeviceCapture()
+            self._opened = False
 
     ## @brief 标记本路通信失败：状态立即转离线，连续成功计数清零
     #  @return 无
     def markCommFailed(self) -> None:
-        self._commOk = False
-        self._commRecoveryCount = 0
+        with self._ioLock:
+            self._commOk = False
+            self._commRecoveryCount = 0
 
     ## @brief 记录一次成功取帧：连续达标后才恢复通信正常，避免单帧抖动误判恢复
     #  @return 无
     def markCommSuccess(self) -> None:
-        self._commRecoveryCount += 1
-        if self._commRecoveryCount >= COMM_RECOVERY_FRAMES:
-            self._commOk = True
+        with self._ioLock:
+            if self._commRecoveryCount < COMM_RECOVERY_FRAMES:
+                self._commRecoveryCount += 1
+            if self._commRecoveryCount >= COMM_RECOVERY_FRAMES:
+                self._commOk = True
 
     ## @brief 返回状态快照
     #  @return 状态字典
     def getStatus(self) -> CameraStatus:
-        status: CameraStatus = {
-            "deviceAddr": self._deviceAddr,
-            "backend": self._backend,
-            "frameSource": self._frameSource,
-            "opened": self._opened,
-            "everOpened": self._everOpened,
-            "commOk": self._commOk,
-            "everCaptured": self._everCaptured,
-            "focusPosition": self._focusPosition,
-            "focusApplied": self._focusApplied,
-        }
-        return status
+        with self._ioLock:
+            status: CameraStatus = {
+                "deviceAddr": self._deviceAddr,
+                "backend": self._backend,
+                "frameSource": self._frameSource,
+                "opened": self._opened,
+                "everOpened": self._everOpened,
+                "commOk": self._commOk,
+                "everCaptured": self._everCaptured,
+                "focusPosition": self._focusPosition,
+                "focusApplied": self._focusApplied,
+            }
+            return status
 
     ## @brief 开关自动对焦；Windows 侧走图像处理库的自动对焦属性
     #  @param enabled True 开自动对焦，False 关自动对焦
     #  @return 无
     #  @raises EdgeError 未装图像处理库或指令下发失败时抛出，code=CAPTURE
     def setAutoFocus(self, enabled: bool) -> None:
-        if not self._opened:
-            ## 设备还没打开，对焦指令下不去，这里只记一条说明并跳过，不另开采集句柄
-            self._logDeviceInfo(f"设备未打开，无法下发对焦: {self._deviceAddr}")
-            return
-        imageLibrary = self._loadImageLibrary()
-        self._setCameraControlProperty(
-            imageLibrary.CAP_PROP_AUTOFOCUS,
-            1.0 if enabled else 0.0,
-            "自动对焦",
-        )
-        self._focusApplied = True
+        with self._ioLock:
+            if not self._opened:
+                ## 设备还没打开，对焦指令下不去，这里只记一条说明并跳过，不另开采集句柄
+                self._logDeviceInfo(f"设备未打开，无法下发对焦: {self._deviceAddr}")
+                return
+            imageLibrary = self._loadImageLibrary()
+            self._setCameraControlProperty(
+                imageLibrary.CAP_PROP_AUTOFOCUS,
+                1.0 if enabled else 0.0,
+                "自动对焦",
+            )
+            self._focusApplied = True
 
     ## @brief 设置设备绝对焦点位置；Windows 侧走图像处理库的绝对焦点属性
     #  @param position 设备绝对焦点值，范围由 FOCUS_POSITION_MIN/MAX 约束（0~125，实测为准）
@@ -373,18 +491,19 @@ class CameraDevice(ICameraDevice, ICameraFocus):
     def setFocusPosition(self, position: float) -> None:
         if position < FOCUS_POSITION_MIN or position > FOCUS_POSITION_MAX:
             raise EdgeError(ErrorCode.CONFIG, f"焦点位置越界: {position}")
-        if not self._opened:
-            ## 设备还没打开，对焦指令下不去，这里只记一条说明并跳过，不另开采集句柄
-            self._logDeviceInfo(f"设备未打开，无法下发对焦: {self._deviceAddr}")
-            return
-        imageLibrary = self._loadImageLibrary()
-        self._setCameraControlProperty(
-            self._focusPositionPropertyId(imageLibrary),
-            position,
-            "对焦",
-        )
-        self._focusPosition = min(max(position, FOCUS_POSITION_MIN), FOCUS_POSITION_MAX)
-        self._focusApplied = True
+        with self._ioLock:
+            if not self._opened:
+                ## 设备还没打开，对焦指令下不去，这里只记一条说明并跳过，不另开采集句柄
+                self._logDeviceInfo(f"设备未打开，无法下发对焦: {self._deviceAddr}")
+                return
+            imageLibrary = self._loadImageLibrary()
+            self._setCameraControlProperty(
+                self._focusPositionPropertyId(imageLibrary),
+                position,
+                "对焦",
+            )
+            self._focusPosition = min(max(position, FOCUS_POSITION_MIN), FOCUS_POSITION_MAX)
+            self._focusApplied = True
 
     ## @brief 读取当前设备绝对焦点位置
     #  @return 设备绝对焦点值
@@ -398,13 +517,16 @@ class CameraDevice(ICameraDevice, ICameraFocus):
     def setZoomPosition(self, position: float) -> None:
         if position < ZOOM_POSITION_MIN or position > ZOOM_POSITION_MAX:
             raise EdgeError(ErrorCode.CONFIG, f"变焦位置越界: {position}")
-        if not self._opened:
-            ## 设备还没打开，变焦指令下不去，这里只记一条说明并跳过，不另开采集句柄
-            self._logDeviceInfo(f"设备未打开，无法下发变焦: {self._deviceAddr}")
-            return
-        imageLibrary = self._loadImageLibrary()
-        self._setCameraControlProperty(self._zoomPositionPropertyId(imageLibrary), position, "变焦")
-        self._zoomPosition = min(max(position, ZOOM_POSITION_MIN), ZOOM_POSITION_MAX)
+        with self._ioLock:
+            if not self._opened:
+                ## 设备还没打开，变焦指令下不去，这里只记一条说明并跳过，不另开采集句柄
+                self._logDeviceInfo(f"设备未打开，无法下发变焦: {self._deviceAddr}")
+                return
+            imageLibrary = self._loadImageLibrary()
+            self._setCameraControlProperty(
+                self._zoomPositionPropertyId(imageLibrary), position, "变焦",
+            )
+            self._zoomPosition = min(max(position, ZOOM_POSITION_MIN), ZOOM_POSITION_MAX)
 
     ## @brief 读取当前设备绝对变焦位置
     #  @return 变焦位置
@@ -463,8 +585,8 @@ class CameraDevice(ICameraDevice, ICameraFocus):
         ## 打开动作压掉原生日志，现场没接相机时也不刷屏
         with quietImageLibraryLog():
             if self._backend == BACKEND_V4L2:
-                capture = imageLibrary.VideoCapture(
-                    self._deviceAddr, imageLibrary.CAP_V4L2,
+                capture = openImageCapture(
+                    imageLibrary, self._deviceAddr, "CAP_V4L2",
                 )
             else:
                 try:
@@ -473,7 +595,7 @@ class CameraDevice(ICameraDevice, ICameraFocus):
                     raise EdgeError(
                         ErrorCode.CONFIG, f"摄像头索引非法: {self._deviceAddr}",
                     ) from error
-                capture = imageLibrary.VideoCapture(index, imageLibrary.CAP_DSHOW)
+                capture = openImageCapture(imageLibrary, index, "CAP_DSHOW")
             try:
                 if not capture.isOpened():
                     raise EdgeError(ErrorCode.CAPTURE, f"摄像头打开失败: {self._deviceAddr}")
@@ -500,6 +622,7 @@ class CameraFactory:
     #  @param logger 可选日志器
     #  @param focusPropertySetter 对焦属性写入回调
     #  @param reachabilityProbe 可达性探测回调，为空表示不探测
+    #  @param addressResolver 地址重解析回调，为空表示固定地址
     #  @param frameSource 帧来源，固定 camera
     #  @return 摄像头设备实例
     @staticmethod
@@ -507,6 +630,7 @@ class CameraFactory:
                     logger: ILogger | None = None,
                     focusPropertySetter: FocusPropertySetter | None = None,
                     reachabilityProbe: ReachabilityProbe | None = None,
+                    addressResolver: AddressResolver | None = None,
                     frameSource: str = FRAME_SOURCE_CAMERA,
                     frameWidth: int = 0,
                     frameHeight: int = 0,
@@ -520,5 +644,6 @@ class CameraFactory:
         backend = BACKEND_DSHOW if isIndex else BACKEND_V4L2
         return CameraDevice(
             deviceAddr, backend, frameReader, logger, focusPropertySetter,
-            reachabilityProbe, frameSource, frameWidth, frameHeight, frameFourcc,
+            reachabilityProbe, addressResolver, frameSource, frameWidth, frameHeight,
+            frameFourcc,
         )

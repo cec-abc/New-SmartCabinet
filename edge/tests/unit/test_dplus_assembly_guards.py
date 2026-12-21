@@ -220,38 +220,6 @@ def testEmptyConfidenceUsesDefault(tmp_path: Path) -> None:
     assert result[0].confidence == 0.85
 
 
-# --------------------------------------------------------------- 类别组合表
-
-## @brief 类别组合表必填列为空时判 CONFIG
-#  @param tmp_path pytest 临时目录
-#  @return 无
-@pytest.mark.parametrize(
-    "row",
-    [
-        '"person,surfboard",',
-        ',"滑板人偶"',
-    ],
-)
-def testClassItemMapEmptyRequiredCellFailsFast(tmp_path: Path, row: str) -> None:
-    path = tmp_path / "class_item_map.csv"
-    path.write_text("class_names,item_name\n" + row + "\n", encoding="utf-8")
-    with pytest.raises(EdgeError) as caught:
-        RoiBindingLoader(FakeLogger()).loadClassItemMap(str(path))
-    assert caught.value.code is ErrorCode.CONFIG
-    assert "类别组合表必填列为空" in str(caught.value)
-
-
-## @brief 类别组合按逗号拆成集合，顺序无关
-#  @param tmp_path pytest 临时目录
-#  @return 无
-def testClassItemMapSplitsNamesIntoFrozenSet(tmp_path: Path) -> None:
-    path = tmp_path / "class_item_map.csv"
-    path.write_text('class_names,item_name\n"person,surfboard",滑板人偶\n',
-                    encoding="utf-8")
-    mapping = RoiBindingLoader(FakeLogger()).loadClassItemMap(str(path))
-    assert mapping[frozenset({"person", "surfboard"})] == "滑板人偶"
-
-
 # --------------------------------------------------------------- 退避序列归一
 
 ## @brief 整数字面量归一成浮点秒数列表，元素都是 float
@@ -303,7 +271,6 @@ def testDeprecatedIniLookupKeysAreNotReadAnymore() -> None:
 #  @return 无
 def testEmptyLookupMapsAreEmptyDicts() -> None:
     assert app_init.EMPTY_ROI_CONFIG == {}
-    assert app_init.EMPTY_CLASS_ITEM_MAP == {}
     assert app_init.EMPTY_ROI_BIND_MAP == {}
 
 

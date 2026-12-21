@@ -390,53 +390,6 @@ def test_unknown_type_log_truncated() -> None:
     assert "z" * MAX_LOG_TEXT_CHARS in errors[0][1]
 
 
-## @brief 裁决1：组合识别取最低置信度，单项高分不得带过整组合
-def test_match_marker_uses_min_confidence() -> None:
-    from edge.modules.recognition.recognition_utils import matchMarker
-
-    comboMap: dict[frozenset[str], str] = {
-        frozenset({"hammer", "red_label"}): "mk_8822",
-    }
-    detected, confidence = matchMarker(
-        [
-            {"className": "hammer", "confidence": 0.95},
-            {"className": "red_label", "confidence": 0.51},
-            {"className": "background_junk", "confidence": 0.70},
-        ],
-        "mk_8822", comboMap,
-    )
-    assert detected is True
-    ## 取组合内最低 0.51；杂物类不参与，不拉低也不抬高
-    assert confidence == 0.51
-
-
-## @brief 裁决1-b：组合各项都高置信时仍判正常，min 不误伤
-def test_match_marker_min_keeps_high_confidence() -> None:
-    from edge.modules.recognition.recognition_utils import (
-        buildRowItem, matchMarker,
-    )
-    from edge.infra.roi_binding_loader import RoiBindingRow
-
-    comboMap: dict[frozenset[str], str] = {
-        frozenset({"hammer", "red_label"}): "mk_8822",
-    }
-    detected, confidence = matchMarker(
-        [
-            {"className": "hammer", "confidence": 0.95},
-            {"className": "red_label", "confidence": 0.92},
-        ],
-        "mk_8822", comboMap,
-    )
-    row = RoiBindingRow(
-        roiId="r1", workerId=1, drawerId="A", position="A-01-02",
-        toolId="T1", requiredType="hammer", markerId="mk_8822", confidence=0.85,
-        rectX1=0, rectY1=0, rectX2=100, rectY2=100,
-    )
-    assert detected is True
-    assert confidence == 0.92
-    assert buildRowItem(row, detected, confidence)["alert_type"] == "none"
-
-
 ## @brief 裁决3：装配字段默认宽松、生产装配显式开启缺框拒识
 def test_require_box_defaults() -> None:
     from dataclasses import fields

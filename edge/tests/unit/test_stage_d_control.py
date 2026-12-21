@@ -31,7 +31,6 @@ from edge.interfaces.i_logger import ILogger
 from edge.interfaces.i_recognition_engine import DetectionItem, IRecognitionEngine
 from edge.interfaces.i_sinks import DecodedSignal, ICaptureSink, IRecognitionSink, SignalSink
 from edge.modules.recognition.recognition_utils import (
-    ClassItemMap,
     FrameLoader,
     RoiBindMap,
     RoiConfig,
@@ -167,7 +166,6 @@ def makeParts(root: Path, sender: RecordingSender, logger: FakeLogger,
         [{"roiId": "r1", "className": "tool"}],
     )
     roiConfig: RoiConfig = {"r1": 1}
-    classItemMap: ClassItemMap = {"tool": "wrench"}
     roiBindMap: RoiBindMap = {"r1": "wrench"}
     frameLoader: FrameLoader = fixedFrames
     timeoutRunner: TimeoutRunner = directRunner
@@ -185,7 +183,6 @@ def makeParts(root: Path, sender: RecordingSender, logger: FakeLogger,
         timeoutRunner=timeoutRunner,
         inferTimeoutSec=TEST_TIMEOUT_SEC,
         roiConfig=roiConfig,
-        classItemMap=classItemMap,
         roiBindMap=roiBindMap,
         rollThreshold=TEST_ROLL_THRESHOLD,
         usageRatio=quietDisk,

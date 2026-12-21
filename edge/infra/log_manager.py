@@ -123,8 +123,8 @@ class LogFileWriter:
         self._diskFreeThreshold: float = diskFreeThreshold
         ## @brief 磁盘剩余比例提供器
         self._diskFreeRatio: Callable[[], float] = diskFreeRatio
-        ## @brief 当前文件流水号
-        self._sequence: int = 1
+        ## @brief 当前文件流水号；每个进程启动时取同日同前缀下一个未用序号
+        self._sequence: int = self.nextSequence(day)
         ## @brief 当前文件日期标签
         self._currentDay: str = day
         ## @brief 当前文件已写字节数
@@ -137,6 +137,18 @@ class LogFileWriter:
         self._writeFailureCount: int = 0
         ## @brief 磁盘清理删除文件数
         self._removedCount: int = 0
+
+    ## @brief 计算同日同前缀下一个未使用的流水号
+    #  @param day 日期标签
+    #  @return 下一个日志文件序号；没有历史文件时为1
+    def nextSequence(self, day: str) -> int:
+        highest = 0
+        prefix = f"{self._prefix}_{day}_"
+        for path in self._logDir.glob(f"{prefix}*.log"):
+            suffix = path.name[len(prefix):-len(".log")]
+            if suffix.isdigit():
+                highest = max(highest, int(suffix))
+        return highest + 1
 
     ## @brief 按前缀、日期与流水号生成文件路径
     #  @param day 日期标签
@@ -179,7 +191,8 @@ class LogFileWriter:
         if day == self._currentDay and not oversized:
             return
         self.closeHandle()
-        self._sequence += 1
+        ## 同一进程内保持流水号递增；若目标文件已被别的进程占用，则跳到更大未用序号
+        self._sequence = max(self._sequence + 1, self.nextSequence(day))
         self._currentDay = day
         self._currentSize = 0
         self._currentPath = self.buildPath(day)

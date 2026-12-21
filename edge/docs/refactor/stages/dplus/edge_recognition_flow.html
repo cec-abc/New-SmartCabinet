@@ -183,7 +183,7 @@ const F2 = {
     {id:"M10", label:"双路裁切拼成全景", sub:"FrameStitcher.stitch：五五分 + 垂直居中裁切 → 仅沿 x 轴偏移拼接", kind:"step"},
     {id:"M11", label:"按对照表逐行裁 ROI", sub:"Cv2FrameStitcher.crop(全景, 对照表行)：按 rectX1/rectY1/rectX2/rectY2 裁出该货位区域", kind:"step"},
     {id:"M12", label:"ROI 内推理标志", sub:"YoloEngine.infer(roi_image) → 类别名 + 置信度", kind:"step"},
-    {id:"M13", label:"标志命中判定", sub:"matchMarker：先按类别组合表折算物品名，组合表缺项时按 marker_id 直映", kind:"dec"},
+    {id:"M13", label:"标志命中判定", sub:"matchMarker：按 marker_id 单标志直映，取命中项最低置信度", kind:"dec"},
     {row:[
       {id:"C1", col:"left",  label:"命中标志且置信度 ≥ 该行下限", kind:"branch",
        sub:"alert_type = none\ntool_id = 对照表 tool_id\nconfidence = 实际置信度"},

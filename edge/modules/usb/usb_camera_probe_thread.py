@@ -9,8 +9,8 @@ from collections.abc import Callable
 from edge.base.base_thread import BaseThread
 from edge.interfaces.i_logger import ILogger
 
-## @brief 默认巡检周期秒数：8 路错峰下单路约 8 秒复检一次，兼顾状态响应与取帧开销
-DEFAULT_PROBE_INTERVAL_SEC: float = 1.0
+## @brief 默认巡检周期秒数：现场要求拔插后尽快反映在线状态，离线设备每轮优先复检
+DEFAULT_PROBE_INTERVAL_SEC: float = 0.5
 
 
 ## @brief 摄像头周期巡检线程；采集空闲时每轮只探一路，错峰降低瞬时开销

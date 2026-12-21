@@ -24,6 +24,14 @@ MAX_CAMERA_IDENTITY_PROBE: int = 64
 EMPTY_IDENTITY_VALUES: frozenset[str] = frozenset({"", "-", "none", "auto", "0"})
 LOCATION_ID_PATTERN: re.Pattern[str] = re.compile(r"^\d{4}\.\d{4}\.\d{4}(?:\.\d+)+$")
 PNP_CACHE_TTL_SEC: float = 30.0
+## @brief USB位置快照默认缓存秒数；运行期巡检复用快照，避免高频WMI查询
+DEFAULT_USB_LOCATION_CACHE_TTL_SEC: float = 1.0
+## @brief 稳定身份类型：USB位置当前缺失
+IDENTITY_LOCATION_MISSING: str = "location-missing"
+## @brief 稳定身份类型：PnP实例当前缺失
+IDENTITY_PNP_MISSING: str = "pnp-missing"
+## @brief 稳定身份类型：Linux固定设备路径当前缺失
+IDENTITY_PATH_MISSING: str = "path-missing"
 
 
 @dataclass(frozen=True)
@@ -38,6 +46,8 @@ class CameraPnpDevice:
 
 _PNP_DEVICE_CACHE: tuple[float, tuple[CameraPnpDevice, ...]] | None = None
 _PNP_CACHE_LOCK: Lock = Lock()
+_USB_LOCATION_SNAPSHOT: tuple[float, tuple[str, ...]] = (0.0, ())
+_USB_LOCATION_SNAPSHOT_LOCK: Lock = Lock()
 
 
 @dataclass(frozen=True)
@@ -50,6 +60,12 @@ class CameraBinding:
     deviceAddr: str
     ## @brief 稳定身份类型：location/path/pnp/index/guid
     identityType: str
+
+
+## @brief 判断当前是否运行在Windows平台
+#  @return Windows返回True；其它平台返回False
+def _isWindows() -> bool:
+    return os.name == "nt" and not sys.platform.startswith("linux")
 
 
 def _normalizeIdentity(value: object) -> str:
@@ -140,6 +156,66 @@ def readCameraGuid(deviceAddr: str, imageLibrary: Any) -> str:
             capture.release()
     except Exception:
         return ""
+
+
+## @brief 探测当前真正可打开并出图的DSHOW索引
+#  @param imageLibrary 图像处理库
+#  @param probeMax 最大探测索引
+#  @return 可打开索引列表，按索引升序
+def probeOpenCameraIndexes(imageLibrary: Any, probeMax: int) -> list[int]:
+    result: list[int] = []
+    for index in range(probeMax):
+        capture = _openProbeCapture(imageLibrary, index)
+        if capture is None:
+            continue
+        try:
+            if not capture.isOpened():
+                continue
+            ok, frame = capture.read()
+            if ok and frame is not None:
+                result.append(index)
+        except Exception:
+            continue
+        finally:
+            capture.release()
+    return result
+
+
+## @brief 按USB位置建立稳定身份到当前DSHOW索引的映射
+#  @param identities 逻辑路号到稳定身份的映射
+#  @param imageLibrary 图像处理库
+#  @param probeMax 最大探测索引
+#  @param forceRefresh 是否强制刷新PnP列表
+#  @return 规范化USB位置到DSHOW索引的映射
+def buildUsbLocationIndexMap(
+    identities: Mapping[int, str], imageLibrary: Any, probeMax: int,
+    forceRefresh: bool = False,
+    cacheTtlSec: float = DEFAULT_USB_LOCATION_CACHE_TTL_SEC,
+) -> dict[str, str]:
+    if not _isWindows():
+        return {}
+    targets = {
+        _normalizeIdentity(identity).strip().lower()
+        for identity in identities.values()
+        if _identityType(_normalizeIdentity(identity)) == "location"
+    }
+    if not targets:
+        return {}
+    locations = readUsbCameraLocations(forceRefresh, cacheTtlSec)
+    allDevices = _readPnpCameraDevices(forceRefresh=False)
+    configuredDevices = [
+        device for device in allDevices
+        if device.locationInfo.strip().lower() in targets
+        and device.locationInfo.strip().lower() in locations
+    ]
+    unconfiguredCount = len(allDevices) - len(configuredDevices)
+    openable = probeOpenCameraIndexes(imageLibrary, probeMax)
+    productionIndexes = openable[unconfiguredCount:]
+    configuredDevices.sort(key=lambda device: device.locationInfo.strip().lower())
+    result: dict[str, str] = {}
+    for device, index in zip(configuredDevices, productionIndexes):
+        result[device.locationInfo.strip().lower()] = str(index)
+    return result
 
 
 def probeCameraGuids(imageLibrary: Any, probeMax: int) -> dict[str, int]:
@@ -246,19 +322,48 @@ def _readPnpCameraDevices(forceRefresh: bool = False) -> list[CameraPnpDevice]:
     return devices
 
 
-def _readPnpCameraInstances() -> list[str]:
+## @brief 读取当前摄像头USB位置列表
+#  @param forceRefresh 是否强制刷新PnP列表
+#  @return 规范化后的USB位置列表
+def readUsbCameraLocations(
+    forceRefresh: bool = False,
+    cacheTtlSec: float = DEFAULT_USB_LOCATION_CACHE_TTL_SEC,
+) -> list[str]:
+    global _USB_LOCATION_SNAPSHOT
+    now = monotonic()
+    with _USB_LOCATION_SNAPSHOT_LOCK:
+        expiresAt, snapshot = _USB_LOCATION_SNAPSHOT
+        if not forceRefresh and now < expiresAt and snapshot:
+            return list(snapshot)
+        devices = _readPnpCameraDevices(forceRefresh=True)
+        locations = tuple(
+            device.locationInfo.strip().lower()
+            for device in devices
+            if device.locationInfo.strip()
+        )
+        _USB_LOCATION_SNAPSHOT = (
+            now + max(0.0, cacheTtlSec), locations,
+        )
+        return list(locations)
+
+
+def _readPnpCameraInstances(forceRefresh: bool = False) -> list[str]:
     """读取Windows当前摄像头PnP实例ID，按设备实例路径排序。"""
     return sorted(
-        (device.instanceId for device in _readPnpCameraDevices()),
+        (
+            device.instanceId
+            for device in _readPnpCameraDevices(forceRefresh=forceRefresh)
+        ),
         key=_normalizePnpId,
     )
 
 
-def resolveUsbLocationToIndex(identity: str, fallbackIndex: int) -> int:
-    """Windows下按USB LocationInfo映射到OpenCV索引。"""
+def resolveUsbLocationToIndex(identity: str, fallbackIndex: int,
+                              forceRefresh: bool = False) -> int:
+    """Windows下按USB LocationInfo映射到当前OpenCV索引。"""
     del fallbackIndex
     target = identity.strip().lower()
-    devices = _readPnpCameraDevices()
+    devices = _readPnpCameraDevices(forceRefresh=forceRefresh)
     matched = next(
         (
             index for index, device in enumerate(devices)
@@ -283,10 +388,11 @@ def resolveUsbLocationToIndex(identity: str, fallbackIndex: int) -> int:
     return matched
 
 
-def resolvePnpIdentityToIndex(identity: str, fallbackIndex: int) -> int:
+def resolvePnpIdentityToIndex(identity: str, fallbackIndex: int,
+                              forceRefresh: bool = False) -> int:
     """Windows下把PnP实例ID映射到OpenCV索引；目标设备不存在时抛错。"""
     del fallbackIndex
-    instances = _readPnpCameraInstances()
+    instances = _readPnpCameraInstances(forceRefresh=forceRefresh)
     normalized = _normalizePnpId(identity)
     exact = next(
         (index for index, value in enumerate(instances)
@@ -313,8 +419,11 @@ def resolveCameraBindings(
         _identityType(identity) == "guid" for identity in identities.values()
     )
     guidToIndex: dict[str, int] = {}
-    if hasGuidIdentity and os.name == "nt" and not sys.platform.startswith("linux"):
+    if hasGuidIdentity and _isWindows():
         guidToIndex = probeCameraGuids(imageLibrary, probeMax)
+    locationIndexMap = buildUsbLocationIndexMap(
+        identities, imageLibrary, probeMax,
+    )
 
     bindings: list[CameraBinding] = []
     usedIndexes: set[int] = set()
@@ -328,10 +437,10 @@ def resolveCameraBindings(
         identityType = _identityType(identity)
         if identityType == "path":
             if not Path(identity).exists():
-                raise EdgeError(
-                    ErrorCode.CONFIG,
-                    f"CAM{position} 绑定设备路径不存在: {identity}",
-                )
+                bindings.append(CameraBinding(
+                    position, identity, str(fallbackIndex), IDENTITY_PATH_MISSING,
+                ))
+                continue
             bindings.append(CameraBinding(
                 position, identity, identity, "path",
             ))
@@ -342,14 +451,26 @@ def resolveCameraBindings(
             ))
             continue
         if identityType == "location":
-            resolvedIndex = resolveUsbLocationToIndex(identity, fallbackIndex)
+            mappedAddress = locationIndexMap.get(identity.strip().lower())
+            if mappedAddress is None:
+                bindings.append(CameraBinding(
+                    position, identity, str(fallbackIndex), IDENTITY_LOCATION_MISSING,
+                ))
+                continue
+            resolvedIndex = int(mappedAddress)
             _claimBindingIndex(usedIndexes, resolvedIndex, position)
             bindings.append(CameraBinding(
                 position, identity, str(resolvedIndex), "location",
             ))
             continue
         if identityType == "pnp":
-            resolvedIndex = resolvePnpIdentityToIndex(identity, fallbackIndex)
+            try:
+                resolvedIndex = resolvePnpIdentityToIndex(identity, fallbackIndex)
+            except EdgeError:
+                bindings.append(CameraBinding(
+                    position, identity, str(fallbackIndex), IDENTITY_PNP_MISSING,
+                ))
+                continue
             _claimBindingIndex(usedIndexes, resolvedIndex, position)
             bindings.append(CameraBinding(
                 position, identity, str(resolvedIndex), "pnp",

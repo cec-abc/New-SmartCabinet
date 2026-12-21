@@ -11,14 +11,18 @@
   <item position="01-08" toolId="01-008" colorCodes="0,1,0,1,1" />
   <item position="01-09" toolId="01-009" colorCodes="0,1,0,1,2" />
   <item position="01-10" toolId="01-010" colorCodes="0,1,0,1,3" />
-  <item position="01-11" toolId="01-011" colorCodes="0,1,0,1,4" group="pilot_A" />
+  <item position="01-11" toolId="01-011" colorCodes="255,255,0,1,4" group="pilot_A" />
+<!--  <item position="01-11" toolId="01-011" colorCodes="0,1,0,1,4" group="pilot_A" />-->
   <item position="01-12" toolId="01-012" colorCodes="0,1,0,1,5" />
   <item position="01-13" toolId="01-013" colorCodes="0,1,0,2,0" />
   <item position="01-14" toolId="01-014" colorCodes="0,1,0,2,1" />
   <item position="01-15" toolId="01-015" colorCodes="0,1,0,2,2" />
   <item position="01-16" toolId="01-016" colorCodes="0,1,0,2,3" />
   <item position="01-17" toolId="01-017" colorCodes="0,1,0,2,4" />
-  <item position="01-18" toolId="01-018" colorCodes="0,1,0,2,5" group="pilot_A" />
+
+<!--  <item position="01-18" toolId="01-018" colorCodes="0,1,0,2,5" group="pilot_A" />-->
+<!--  -->
+  <item position="01-18" toolId="01-018" colorCodes="255,255,0,2,5" group="pilot_A" />
   <item position="01-19" toolId="01-019" colorCodes="0,1,0,3,0" />
   <item position="01-20" toolId="01-020" colorCodes="0,1,0,3,1" />
   <item position="01-21" toolId="01-021" colorCodes="0,1,0,3,2" />

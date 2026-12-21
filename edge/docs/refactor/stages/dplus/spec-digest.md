@@ -94,7 +94,7 @@ class RoiBindingLoader:
     def load(self, csvPath: str) -> list[RoiBindingRow]: ...
 ```
 
-- **类型定义放在 `infra/`**，因为 `modules/` → `infra/` 是允许方向，反向不允许；`modules/recognition/recognition_utils.py` 内既有的 `RoiBindMap`/`ClassItemMap`/`RoiConfig` **类型不改**，loader 结果在装配层转换过去。
+- **类型定义放在 `infra/`**，因为 `modules/` → `infra/` 是允许方向，反向不允许；`modules/recognition/recognition_utils.py` 内既有的 `RoiBindMap`/`RoiConfig` **类型不改**，loader 结果在装配层转换过去。
 - 只用标准库 `csv`，零第三方依赖；文件缺失 / 列缺失 / 必填列为空 → `EdgeError(ErrorCode.CONFIG, ...)` Fail-Fast。
 
 ### 2.5 `edge/modules/recognition/recognition_stitcher.py`（新增）
@@ -168,7 +168,7 @@ enabled = true
 ```
 
 - `[usb] focus_mode` 取 `auto|fixed`；`focus_position` 为归一化焦点位置（`0.0`~`1.0`），开机由 `UsbController.applyFixedFocus()` 应用。
-- `[recognition] roi_binding_csv` 指向 CSV 路径，取代原先塞在 ini 里的 `roi_config` / `class_item_map` / `roi_bind_map` 三个 JSON 字符串（**原实现读进来是 `list[str]` 而非 `dict`，靠 `cast` 静默掩盖，是定时炸弹**）。
+- `[recognition] roi_binding_csv` 指向 CSV 路径，取代原先塞在 ini 里的 `roi_config` / `roi_bind_map` 两个 JSON 字符串（**原实现读进来是 `list[str]` 而非 `dict`，靠 `cast` 静默掩盖，是定时炸弹**）。
 
 ## 5. 必须修掉的 4 个生产断点（`dplus` 负责，验收硬指标）
 
@@ -244,12 +244,12 @@ roi_id,worker_id,drawer_id,position,tool_id,required_type,marker_id,confidence,r
 3. `items[]` 每项**恰好 4 个键**：`position`、`tool_id`、`confidence`、`alert_type`。
    **禁止**出现 `roiId` / `className` / `item` / `boundItem` / `workerId` / `requestId` 等 edge 内部字段。
 4. **items 必须覆盖 CSV 的全部行**，一行不漏（上位机要求"非在库货位 `tool_id` 置空但行不得省略"；空 `items` 会被上位机判覆盖不全）。
-5. `alert_type` 产出规则（组合识别取最低置信度；检测结果须带位置框，缺框按未识别）：
+5. `alert_type` 产出规则（检测结果须带位置框，缺框按未识别）：
 
 | 情形 | `tool_id` | `confidence` | `alert_type` |
 | --- | --- | --- | --- |
-| 命中标志且置信度 ≥ 该行 `confidence` 下限 | CSV 的 `tool_id`（可为空串） | 实际检测置信度（组合取参与匹配各项最低值） | `none` |
-| 命中标志但置信度 < 下限 | CSV 的 `tool_id` | 实际检测置信度（组合取参与匹配各项最低值） | `low_confidence` |
+| 命中标志且置信度 ≥ 该行 `confidence` 下限 | CSV 的 `tool_id`（可为空串） | 实际检测置信度 | `none` |
+| 命中标志但置信度 < 下限 | CSV 的 `tool_id` | 实际检测置信度 | `low_confidence` |
 | 未命中标志 | `""`（空串） | `0.0` | `unknown` |
 | 检测项缺位置框（生产口径） | `""`（空串） | `0.0` | `unknown`（按未识别） |
 | CSV 行 `tool_id` 本身为空（该货位不登记工具） | `""` | 实际检测置信度（若命中） | `none` |
@@ -275,11 +275,3 @@ roi_id,worker_id,drawer_id,position,tool_id,required_type,marker_id,confidence,r
 | `test_stage_a_contract_alignment.py` 的"接口 8 个 / Fake 8 个"计数断言 | **c5plus 同步**：新增 `i_camera_focus` / `i_frame_sink` 两个接口与两个 Fake 后，期望表与计数必须同步（这是"允许新增接口 + 同步新增 Fake + 同步契约用例"的规定动作，不是"静默修改既有断言"）。 |
 | `edge/modules/tcp/tcp_socket.py` 不存在（生产 socket 仍是 `SocketSkeleton`） | 归属后续 c3 补齐/上板阶段；本轮联调用测试目录内的真实 TCP 套接字。 |
 | `TcpControlLayer.onLinkDown` 不转发上游 | 已在控制层用链路探针 `syncLinkState` 等效自愈；最小 diff 留在 handoff 待批准，不越界改 tcp 文件。 |
-
-### 8.6 `class_item_map`（可选第二张表）
-
-原实现有"类别组合 → 物品名"表（`{"person,surfboard": "滑板人偶"}`，键按 `,` 拆分转 `frozenset`，顺序无关）。
-新设计主用 `marker_id` 单标志直映，**类别组合表降级为可选**：
-- 若存在 `edge/config/class_item_map.csv`（表头 `class_names,item_name`），则 ROI 内检测到的**类别集合**先折算成物品名再比对；组合命中时置信度取参与匹配各项的**最低值**，防止单个高置信类别带过整组合；
-- 不存在则按单个 `marker_id` 直映。
-- 两者都不得影响 `items[]` 的 4 字段协议形状，只影响 `tool_id` 的取值判定。

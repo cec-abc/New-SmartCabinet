@@ -46,7 +46,6 @@
 | D-5 | 相机状态判定：**从未成功打开过的设备一律 `offline`**；状态取值只允许 `ok` / `offline` 两态（取图失败归并到 `offline`，避免上位机开柜闸门误放行） | `test_round3_defect_fixes.py::test_camera_never_opened_reports_offline`、`::test_camera_unreachable_reports_offline`、`::test_camera_status_values_are_limited`；`test_business_closure.py::test_camera_status_follows_physical_order`、`::test_periodic_frame_camera_status_matches_usb` | 已覆盖（新增 5 条，通过） |
 | D-6 | 识别背压需**有丢弃计数与抽样日志**（可观测性，不得静默丢帧） | `test_round3_defect_fixes.py::test_dropped_frames_are_counted_and_logged_by_threshold` | 已覆盖（新增 1 条，通过） |
 | D-7 | 业务闭环降级**不丢货位**：聚合超时降级出帧 / 单路失败降级补齐 / 识别异常也有应答 / 第二轮请求各回各的帧 / 停机清空运行态 | `test_round3_defect_fixes.py::test_degraded_frames_match_host_protocol`、`::test_recognition_error_degraded_items_match_host_protocol`、`::test_stop_clears_runtime_state`；`test_business_closure.py::test_worker_failure_still_yields_protocol_ack`、`::test_aggregation_timeout_forces_degraded_ack`、`::test_recognition_error_still_answers_request`、`::test_second_request_gets_its_own_ack`、`::test_real_tcp_serves_two_requests_and_keeps_decode_thread`、`::test_stop_system_clears_aggregation_state` | 已覆盖（新增 9 条，通过） |
-| D-8 | 类别组合表优先于单标志直映（两张表并存不打架） | `test_round3_defect_fixes.py::test_class_item_map_takes_priority_over_single_marker` | 已覆盖（新增 1 条，通过） |
 | D-9 | 图表交付与**可复跑自检**（两张 HTML + 自检脚本），且图必须与真实代码一致 | `edge/docs/refactor/stages/dplus/verify_diagram_screenshot.py`（非 pytest 用例，见 ③.6 说明与 ④.2 第 7 组命令）；类图 53 节点 / 18 条跨层关系、图 2 30 节点 / 35 连线、图 3 17 节点 / 17 连线 | 已覆盖（读盘计数核对通过；本 agent 未实跑浏览器自检，见 0.1） |
 
 > 补充说明：验收项 3 的「桩校验通过」在本阶段被拆成两层分别取证——
@@ -214,7 +213,7 @@
 | --- | --- | --- | --- | --- |
 | `test_dropped_frames_are_counted_and_logged_by_threshold` | 第 1 轮识别阻塞在 `Barrier`，随后连续触发 12 次 | 有丢弃计数；日志按阈值抽样不逐帧刷屏 | 第 1 次 `trigger(...) is True`；后续 12 次 `is False`；`getDroppedFrameCount() == 12`；丢弃日志条数 `== 1` 且文案含「累计 10 次」 | 通过 |
 
-#### 3.6.7 缺陷 7 —— 降级与闭环（第 8 条中的 9 条：降级 6 条 + 停机 2 条 + 组合表 1 条）
+#### 3.6.7 缺陷 7 —— 降级与闭环（第 8 条中的 8 条：降级 6 条 + 停机 2 条）
 
 | 用例名 | 输入 | 预期 | 断言值（用例源码口径） | 结论 |
 | --- | --- | --- | --- | --- |
@@ -226,7 +225,6 @@
 | `test_second_request_gets_its_own_ack` | 连续两次不同 `request_id` | 第二个请求拿到自己的应答 | 两次应答的 `request_id` 分别为 `req-second-0001` / `req-second-0002`；第二次 `check_ack` 通过 | 通过 |
 | `test_real_tcp_serves_two_requests_and_keeps_decode_thread` | 真实 TCP 栈上连续两次请求 | 两次都拿到应答，解码线程不被业务异常打穿 | 两个 `request_id` 各回一帧且 `check_ack` 通过；`TcpDecode` 存活线程数 `== 1` | 通过 |
 | `test_stop_clears_runtime_state` / `test_stop_system_clears_aggregation_state` | 停机前有在途请求 / 聚合中间态 / 待发应答 | 停机后不残留运行态 | 停机前 `getPendingRequestCount() == 1`、`getAggregationCount() == 1`、`getOutboxCount() == 1`；停机后三项归 `0`，`getCompletedAckCount() == 0` | 通过 |
-| `test_class_item_map_takes_priority_over_single_marker` | 类别组合表 `{person,surfboard} → 滑板人偶` | 组合命中优先；组合查不到退回单标志直映；名字对不上不误判 | 组合命中 `detected is True` 且 `confidence == 0.83`（组合取最低值，原 0.91 为 person/surfboard 中较高者）；单标志 `detected is True` 且 `confidence == 0.88`；名字对不上 `detected is False` | 通过 |
 
 #### 3.6.8 配置说明文档（1 条）
 
@@ -319,7 +317,7 @@ python verify_diagram_screenshot.py docs/refactor/stages/dplus/edge_recognition_
 
 | 范围 | 通过 | 失败 | 跳过 | 总耗时 | 覆盖率 |
 | --- | --- | --- | --- | --- | --- |
-| **本轮第三轮新增** `test_round3_defect_fixes.py`（17 条） | 17 | 0 | 0 | 见全量 | 不可测（环境无 pytest-cov） |
+| **本轮第三轮新增** `test_round3_defect_fixes.py`（原 17 条，类别组合表优先 2 条已随色环改造删除，现 15 条） | 17（当时） | 0 | 0 | 见全量 | 不可测（环境无 pytest-cov） |
 | **本轮新增** `test_business_closure.py`（11 条，业务闭环二次校验） | 11 | 0 | 0 | 见全量 | 不可测 |
 | **本轮新增** `test_stage_c5_recognition.py` 缺陷用例（2 条） | 2 | 0 | 0 | 见全量 | 不可测 |
 | 上轮新增 `test_upper_host_protocol_parity.py`（13 条） | 13 | 0 | 0 | 6.13 s（上轮实测） | 不可测 |
@@ -379,7 +377,7 @@ python verify_diagram_screenshot.py docs/refactor/stages/dplus/edge_recognition_
 | 边缘机 `items[]` 覆盖「CSV 全部行、一行不漏」的实机验证 | 需要 `c5plus` 的 ROI 对照表装载与识别链路完全落地并有真实图片；本阶段无真实相机与模型权重产出 | c5plus 后续 | c5plus 落地后，在有相机与权重的机器上补一条「items 覆盖 CSV 全部行、`position` 与 CSV 一一对应」的实机用例 |
 | 真实上位机进程与**真实边缘机程序**（`edge/main.py`）的端到端对接 | 真实 TCP 客户端 `edge/modules/tcp/tcp_socket.py` **已落地**（`TcpSocket` 实现 `ISocket`，`connect`/`recv`/`send`/`close` 与超时、断链语义收敛在该文件，`edge/modules/tcp/tcp_socket.py:30-131`），生产入口不再依赖骨架；**剩余上板项为 IO 板侧 `close_ack` 构造与真机对焦标定**（`close_ack` 目前只在协议常量、Fake 与测试用例中出现，无生产构造点，见 `test_open_ack_protocol_parity.py:13`）。本阶段联调用的是边缘机的**协议产出侧**（同一 `TcpComm` + `TcpControlLayer` + `RecognitionWorker` 组帧路径）与真实上位机对接 | 上板阶段（IO 板侧 `close_ack` 构造、真机对焦标定、真实进程联调） | 上板补齐 `close_ack` 构造与对焦标定后，把 `live_link_check.py` 换成拉起 `edge/main.py` 进程直连真实上位机 |
 | 覆盖率数字 | 环境未安装 pytest-cov / coverage，无法给出覆盖率 | — | 需要量化时安装 pytest-cov 后补跑 |
-| **本轮遗留 1**：上位机 **GUI 业务层闭环**（`recognize_req` 由上位机界面发起 → 业务层 `compareOrderWithRecognition` → 放行 / 拒绝 + 落库零副作用） | 第三轮把边缘机侧的业务闭环补齐并全部用例化（`test_business_closure.py` 11 条 + `test_round3_defect_fixes.py` 17 条），但**上位机侧仍需 GUI 自动化**才能驱动到「登录 → 建单 → 开柜 → 关柜」这一步；本阶段无 GUI 自动化设施 | 后续专项（上位机 GUI 自动化） | 具备 GUI 自动化后，补一条「上位机界面发起真实 `recognize_req` → 边缘机回帧 → 上位机放行 / 拒绝并零写库」的闭环用例 |
+| **本轮遗留 1**：上位机 **GUI 业务层闭环**（`recognize_req` 由上位机界面发起 → 业务层 `compareOrderWithRecognition` → 放行 / 拒绝 + 落库零副作用） | 第三轮把边缘机侧的业务闭环补齐并全部用例化（`test_business_closure.py` 11 条 + `test_round3_defect_fixes.py` 原 17 条，现 15 条），但**上位机侧仍需 GUI 自动化**才能驱动到「登录 → 建单 → 开柜 → 关柜」这一步；本阶段无 GUI 自动化设施 | 后续专项（上位机 GUI 自动化） | 具备 GUI 自动化后，补一条「上位机界面发起真实 `recognize_req` → 边缘机回帧 → 上位机放行 / 拒绝并零写库」的闭环用例 |
 | **本轮遗留 2**：**真实相机对焦标定**（`focus_mode` / `focus_position` 的实测取值） | 开机定焦因无相机 / 无 opencv 只记 info（`app_init.py` 开机定焦段）；对焦参数没有真机可标 | 上板 | 上板接真实相机后，标定 `auto` / `fixed` 两模式与 `focus_position` 取值，并回填 `config.ini` |
 | **本轮遗留 3**：**ROI 坐标上板重标** | `edge/config/roi_binding.csv` 的 4 行样例坐标按 640×480 全景铺满四象限（`(0,0)-(320,240)`、`(320,0)-(640,240)`、`(0,240)-(320,480)`、`(320,240)-(640,480)`）；换真相机后全景尺寸变化，越界会抛 `EdgeError(CAPTURE, "ROI 超出拼接图范围: ...")` | 上板 | 上板后按实际全景尺寸重标四角点 |
 | **本轮遗留 4**：**onnxruntime 后端与 ultralytics 的等价性现场标定** | 第三轮已补 NMS（抑制前 62 条 → 抑制后落到与 ultralytics 同量级，用例断言 `len(ultraItems) == 6` 且 `0 < len(onnxItems) <= 2 * len(ultraItems)`），并把 onnx 分支显式标注为「需现场标定」；但**两条后端的逐框一致性尚未标定**（不同实现的置信度口径、类别映射、预处理不同），故默认后端固定 `ultralytics` | 上板 / 现场标定 | 现场用同一批图对比两条后端的逐框结果，标定后再考虑放开 `inference_backend` 配置 |

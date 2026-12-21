@@ -30,8 +30,6 @@ README_PATH: Path = EDGE_ROOT / "README.md"
 CFG_README_PATH: Path = EDGE_ROOT / "config" / "README.md"
 ## @brief ROI 对照表
 ROI_CSV_PATH: Path = EDGE_ROOT / "config" / "roi_binding.csv"
-## @brief 类别组合表
-CLASS_CSV_PATH: Path = EDGE_ROOT / "config" / "class_item_map.csv"
 ## @brief 一键启动脚本
 BAT_PATH: Path = EDGE_ROOT / "run_edge.bat"
 ## @brief ROI 对照表固定的十二列表头
@@ -175,15 +173,6 @@ def testConfigReadmeHeaderMatchesRoiCsv() -> None:
     match = re.search(r"表头固定十二列[^\n]*\n+```\n([^\n]+)\n```", text)
     assert match is not None, "配置说明应给出代码块形式的表头"
     assert match.group(1).strip() == ROI_HEADER
-
-
-## @brief 类别组合表表头与装载器要求的列名一致
-#  @return 无
-def testClassItemCsvHeaderHasTwoColumns() -> None:
-    header = CLASS_CSV_PATH.read_text(encoding="utf-8").splitlines()[0].strip()
-    assert header == "class_names,item_name"
-    text = CFG_README_PATH.read_text(encoding="utf-8")
-    assert "`class_names`" in text and "`item_name`" in text
 
 
 ## @brief 配置说明已按双口径描述装载不到对照表时的行为

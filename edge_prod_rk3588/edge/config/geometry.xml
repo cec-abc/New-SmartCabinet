@@ -1,0 +1,2183 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<ringLayout version="1.0" referenceWidth="1280" referenceHeight="720">
+  <camera workerId="1" cameraIndex="1">
+    <position id="01-01" isCalibration="1">
+      <roi x1="642" y1="278" x2="748" y2="312" />
+      <rings>
+        <ring index="1" cx="726" cy="293" radius="1" color_Index="0" />
+        <ring index="2" cx="653" cy="296" radius="1" color_Index="1" />
+        <ring index="3" cx="731" cy="293" radius="1" color_Index="0" />
+        <ring index="4" cx="737" cy="294" radius="1" color_Index="0" />
+        <ring index="5" cx="741" cy="293" radius="1" color_Index="0" />
+      </rings>
+    </position>
+    <position id="01-02" isCalibration="1">
+      <roi x1="656" y1="300" x2="739" y2="336" />
+      <rings>
+        <ring index="1" cx="725" cy="315" radius="1" color_Index="0" />
+        <ring index="2" cx="714" cy="315" radius="1" color_Index="1" />
+        <ring index="3" cx="701" cy="315" radius="1" color_Index="0" />
+        <ring index="4" cx="691" cy="315" radius="1" color_Index="0" />
+        <ring index="5" cx="678" cy="314" radius="1" color_Index="1" />
+      </rings>
+    </position>
+    <position id="01-05" isCalibration="1">
+      <roi x1="418" y1="216" x2="874" y2="296" />
+      <rings>
+        <ring index="1" cx="488" cy="260" radius="1" color_Index="0" />
+        <ring index="2" cx="538" cy="262" radius="1" color_Index="1" />
+        <ring index="3" cx="588" cy="263" radius="1" color_Index="0" />
+        <ring index="4" cx="636" cy="258" radius="1" color_Index="0" />
+        <ring index="5" cx="689" cy="259" radius="1" color_Index="4" />
+      </rings>
+    </position>
+    <position id="01-06" isCalibration="1">
+      <roi x1="354" y1="191" x2="885" y2="326" />
+      <rings>
+        <ring index="1" cx="451" cy="260" radius="1" color_Index="0" />
+        <ring index="2" cx="540" cy="261" radius="1" color_Index="1" />
+        <ring index="3" cx="621" cy="255" radius="1" color_Index="0" />
+        <ring index="4" cx="683" cy="257" radius="1" color_Index="0" />
+        <ring index="5" cx="727" cy="259" radius="1" color_Index="5" />
+      </rings>
+    </position>
+    <position id="01-07" isCalibration="1">
+      <roi x1="206" y1="196" x2="250" y2="236" />
+      <rings>
+        <ring index="1" cx="218" cy="206" radius="1" color_Index="0" />
+        <ring index="2" cx="221" cy="211" radius="1" color_Index="1" />
+        <ring index="3" cx="223" cy="218" radius="1" color_Index="0" />
+        <ring index="4" cx="217" cy="222" radius="1" color_Index="1" />
+        <ring index="5" cx="215" cy="221" radius="1" color_Index="0" />
+      </rings>
+    </position>
+    <position id="01-08" isCalibration="1">
+      <roi x1="368" y1="232" x2="750" y2="302" />
+      <rings>
+        <ring index="1" cx="456" cy="292" radius="1" color_Index="0" />
+        <ring index="2" cx="472" cy="276" radius="1" color_Index="1" />
+        <ring index="3" cx="485" cy="276" radius="1" color_Index="0" />
+        <ring index="4" cx="437" cy="267" radius="1" color_Index="1" />
+        <ring index="5" cx="448" cy="253" radius="1" color_Index="1" />
+      </rings>
+    </position>
+    <position id="01-09" isCalibration="1">
+      <roi x1="198" y1="162" x2="916" y2="309" />
+      <rings>
+        <ring index="1" cx="298" cy="268" radius="1" color_Index="0" />
+        <ring index="2" cx="448" cy="269" radius="1" color_Index="1" />
+        <ring index="3" cx="376" cy="251" radius="1" color_Index="0" />
+        <ring index="4" cx="349" cy="276" radius="1" color_Index="1" />
+        <ring index="5" cx="413" cy="280" radius="1" color_Index="2" />
+      </rings>
+    </position>
+    <position id="01-10" isCalibration="1">
+      <roi x1="348" y1="228" x2="549" y2="282" />
+      <rings>
+        <ring index="1" cx="386" cy="254" radius="1" color_Index="0" />
+        <ring index="2" cx="409" cy="254" radius="1" color_Index="1" />
+        <ring index="3" cx="426" cy="253" radius="1" color_Index="0" />
+        <ring index="4" cx="400" cy="262" radius="1" color_Index="1" />
+        <ring index="5" cx="425" cy="264" radius="1" color_Index="3" />
+      </rings>
+    </position>
+    <position id="01-11" isCalibration="1">
+      <roi x1="325" y1="251" x2="437" y2="263" />
+      <rings>
+        <ring index="1" cx="335" cy="253" radius="1" color_Index="0" />
+        <ring index="2" cx="367" cy="256" radius="1" color_Index="1" />
+        <ring index="3" cx="393" cy="258" radius="1" color_Index="0" />
+        <ring index="4" cx="409" cy="255" radius="1" color_Index="1" />
+        <ring index="5" cx="419" cy="256" radius="1" color_Index="4" />
+      </rings>
+    </position>
+    <position id="01-12" isCalibration="1">
+      <roi x1="342" y1="250" x2="479" y2="270" />
+      <rings>
+        <ring index="1" cx="360" cy="259" radius="1" color_Index="0" />
+        <ring index="2" cx="377" cy="260" radius="1" color_Index="1" />
+        <ring index="3" cx="396" cy="259" radius="1" color_Index="0" />
+        <ring index="4" cx="408" cy="260" radius="1" color_Index="1" />
+        <ring index="5" cx="418" cy="259" radius="1" color_Index="5" />
+      </rings>
+    </position>
+    <position id="01-13" isCalibration="1">
+      <roi x1="353" y1="250" x2="508" y2="280" />
+      <rings>
+        <ring index="1" cx="370" cy="265" radius="1" color_Index="0" />
+        <ring index="2" cx="387" cy="264" radius="1" color_Index="1" />
+        <ring index="3" cx="394" cy="265" radius="1" color_Index="0" />
+        <ring index="4" cx="405" cy="265" radius="1" color_Index="2" />
+        <ring index="5" cx="413" cy="264" radius="1" color_Index="0" />
+      </rings>
+    </position>
+    <position id="01-14" isCalibration="1">
+      <roi x1="358" y1="252" x2="441" y2="281" />
+      <rings>
+        <ring index="1" cx="375" cy="269" radius="1" color_Index="0" />
+        <ring index="2" cx="385" cy="269" radius="1" color_Index="1" />
+        <ring index="3" cx="390" cy="268" radius="1" color_Index="0" />
+        <ring index="4" cx="401" cy="268" radius="1" color_Index="2" />
+        <ring index="5" cx="410" cy="268" radius="1" color_Index="1" />
+      </rings>
+    </position>
+    <position id="01-15" isCalibration="1">
+      <roi x1="348" y1="255" x2="461" y2="285" />
+      <rings>
+        <ring index="1" cx="368" cy="272" radius="1" color_Index="0" />
+        <ring index="2" cx="380" cy="272" radius="1" color_Index="1" />
+        <ring index="3" cx="384" cy="272" radius="1" color_Index="0" />
+        <ring index="4" cx="393" cy="271" radius="1" color_Index="2" />
+        <ring index="5" cx="398" cy="271" radius="1" color_Index="2" />
+      </rings>
+    </position>
+    <position id="01-16" isCalibration="1">
+      <roi x1="375" y1="255" x2="528" y2="296" />
+      <rings>
+        <ring index="1" cx="406" cy="277" radius="1" color_Index="0" />
+        <ring index="2" cx="415" cy="270" radius="1" color_Index="1" />
+        <ring index="3" cx="427" cy="270" radius="1" color_Index="0" />
+        <ring index="4" cx="433" cy="273" radius="1" color_Index="2" />
+        <ring index="5" cx="437" cy="280" radius="1" color_Index="3" />
+      </rings>
+    </position>
+    <position id="01-17" isCalibration="1">
+      <roi x1="380" y1="245" x2="464" y2="282" />
+      <rings>
+        <ring index="1" cx="393" cy="261" radius="1" color_Index="0" />
+        <ring index="2" cx="405" cy="260" radius="1" color_Index="1" />
+        <ring index="3" cx="411" cy="259" radius="1" color_Index="0" />
+        <ring index="4" cx="418" cy="260" radius="1" color_Index="2" />
+        <ring index="5" cx="423" cy="262" radius="1" color_Index="4" />
+      </rings>
+    </position>
+    <position id="01-18" isCalibration="1">
+      <roi x1="349" y1="255" x2="473" y2="284" />
+      <rings>
+        <ring index="1" cx="368" cy="271" radius="1" color_Index="0" />
+        <ring index="2" cx="379" cy="270" radius="1" color_Index="1" />
+        <ring index="3" cx="389" cy="270" radius="1" color_Index="0" />
+        <ring index="4" cx="407" cy="270" radius="1" color_Index="2" />
+        <ring index="5" cx="420" cy="268" radius="1" color_Index="5" />
+      </rings>
+    </position>
+    <position id="01-20" isCalibration="1">
+      <roi x1="352" y1="267" x2="477" y2="280" />
+      <rings>
+        <ring index="1" cx="373" cy="273" radius="1" color_Index="0" />
+        <ring index="2" cx="383" cy="273" radius="1" color_Index="1" />
+        <ring index="3" cx="385" cy="273" radius="1" color_Index="0" />
+        <ring index="4" cx="405" cy="272" radius="1" color_Index="3" />
+        <ring index="5" cx="417" cy="271" radius="1" color_Index="1" />
+      </rings>
+    </position>
+    <position id="01-21" isCalibration="1">
+      <roi x1="268" y1="259" x2="410" y2="282" />
+      <rings>
+        <ring index="1" cx="302" cy="281" radius="1" color_Index="0" />
+        <ring index="2" cx="285" cy="269" radius="1" color_Index="1" />
+        <ring index="3" cx="309" cy="269" radius="1" color_Index="0" />
+        <ring index="4" cx="325" cy="269" radius="1" color_Index="3" />
+        <ring index="5" cx="342" cy="269" radius="1" color_Index="2" />
+      </rings>
+    </position>
+    <position id="01-22" isCalibration="1">
+      <roi x1="343" y1="239" x2="516" y2="294" />
+      <rings>
+        <ring index="1" cx="365" cy="259" radius="1" color_Index="0" />
+        <ring index="2" cx="393" cy="259" radius="1" color_Index="1" />
+        <ring index="3" cx="406" cy="258" radius="1" color_Index="0" />
+        <ring index="4" cx="425" cy="259" radius="1" color_Index="3" />
+        <ring index="5" cx="437" cy="260" radius="1" color_Index="3" />
+      </rings>
+    </position>
+    <position id="01-03" isCalibration="1">
+      <roi x1="529" y1="299" x2="617" y2="321" />
+      <rings>
+        <ring index="1" cx="602" cy="303" radius="1" color_Index="0" />
+        <ring index="2" cx="542" cy="308" radius="1" color_Index="1" />
+        <ring index="3" cx="600" cy="304" radius="1" color_Index="0" />
+        <ring index="4" cx="613" cy="302" radius="1" color_Index="0" />
+        <ring index="5" cx="555" cy="306" radius="1" color_Index="2" />
+      </rings>
+    </position>
+  </camera>
+  <camera workerId="2" cameraIndex="2">
+    <position id="01-19" isCalibration="1">
+      <roi x1="355" y1="252" x2="477" y2="274" />
+      <rings>
+        <ring index="1" cx="372" cy="264" radius="1" color_Index="0" />
+        <ring index="2" cx="390" cy="262" radius="1" color_Index="1" />
+        <ring index="3" cx="405" cy="261" radius="1" color_Index="0" />
+        <ring index="4" cx="411" cy="261" radius="1" color_Index="3" />
+        <ring index="5" cx="417" cy="261" radius="1" color_Index="0" />
+      </rings>
+    </position>
+    <position id="01-23" isCalibration="1">
+      <roi x1="366" y1="259" x2="499" y2="290" />
+      <rings>
+        <ring index="1" cx="387" cy="276" radius="1" color_Index="0" />
+        <ring index="2" cx="407" cy="274" radius="1" color_Index="1" />
+        <ring index="3" cx="427" cy="273" radius="1" color_Index="0" />
+        <ring index="4" cx="447" cy="282" radius="1" color_Index="3" />
+        <ring index="5" cx="423" cy="285" radius="1" color_Index="4" />
+      </rings>
+    </position>
+    <position id="01-24" isCalibration="1">
+      <roi x1="354" y1="262" x2="492" y2="281" />
+      <rings>
+        <ring index="1" cx="370" cy="270" radius="1" color_Index="0" />
+        <ring index="2" cx="391" cy="269" radius="1" color_Index="1" />
+        <ring index="3" cx="410" cy="268" radius="1" color_Index="0" />
+        <ring index="4" cx="417" cy="269" radius="1" color_Index="3" />
+        <ring index="5" cx="432" cy="269" radius="1" color_Index="5" />
+      </rings>
+    </position>
+    <position id="01-25" isCalibration="1">
+      <roi x1="333" y1="254" x2="552" y2="293" />
+      <rings>
+        <ring index="1" cx="372" cy="284" radius="1" color_Index="0" />
+        <ring index="2" cx="393" cy="278" radius="1" color_Index="1" />
+        <ring index="3" cx="406" cy="280" radius="1" color_Index="0" />
+        <ring index="4" cx="416" cy="285" radius="1" color_Index="4" />
+        <ring index="5" cx="437" cy="282" radius="1" color_Index="0" />
+      </rings>
+    </position>
+    <position id="01-26" isCalibration="1">
+      <roi x1="367" y1="250" x2="517" y2="285" />
+      <rings>
+        <ring index="1" cx="397" cy="269" radius="1" color_Index="0" />
+        <ring index="2" cx="414" cy="266" radius="1" color_Index="1" />
+        <ring index="3" cx="428" cy="267" radius="1" color_Index="0" />
+        <ring index="4" cx="440" cy="269" radius="1" color_Index="4" />
+        <ring index="5" cx="456" cy="270" radius="1" color_Index="1" />
+      </rings>
+    </position>
+    <position id="01-27" isCalibration="1">
+      <roi x1="338" y1="245" x2="505" y2="276" />
+      <rings>
+        <ring index="1" cx="368" cy="266" radius="1" color_Index="0" />
+        <ring index="2" cx="393" cy="264" radius="1" color_Index="1" />
+        <ring index="3" cx="412" cy="263" radius="1" color_Index="0" />
+        <ring index="4" cx="425" cy="266" radius="1" color_Index="4" />
+        <ring index="5" cx="439" cy="269" radius="1" color_Index="2" />
+      </rings>
+    </position>
+    <position id="01-28" isCalibration="1">
+      <roi x1="338" y1="253" x2="449" y2="276" />
+      <rings>
+        <ring index="1" cx="361" cy="270" radius="1" color_Index="0" />
+        <ring index="2" cx="379" cy="266" radius="1" color_Index="1" />
+        <ring index="3" cx="388" cy="264" radius="1" color_Index="0" />
+        <ring index="4" cx="399" cy="268" radius="1" color_Index="4" />
+        <ring index="5" cx="413" cy="267" radius="1" color_Index="3" />
+      </rings>
+    </position>
+    <position id="01-29" isCalibration="1">
+      <roi x1="334" y1="255" x2="441" y2="271" />
+      <rings>
+        <ring index="1" cx="350" cy="263" radius="1" color_Index="0" />
+        <ring index="2" cx="366" cy="262" radius="1" color_Index="1" />
+        <ring index="3" cx="377" cy="262" radius="1" color_Index="0" />
+        <ring index="4" cx="390" cy="264" radius="1" color_Index="4" />
+        <ring index="5" cx="406" cy="263" radius="1" color_Index="4" />
+      </rings>
+    </position>
+    <position id="01-30" isCalibration="1">
+      <roi x1="355" y1="259" x2="485" y2="283" />
+      <rings>
+        <ring index="1" cx="376" cy="276" radius="1" color_Index="0" />
+        <ring index="2" cx="393" cy="273" radius="1" color_Index="1" />
+        <ring index="3" cx="406" cy="273" radius="1" color_Index="0" />
+        <ring index="4" cx="424" cy="273" radius="1" color_Index="4" />
+        <ring index="5" cx="439" cy="278" radius="1" color_Index="5" />
+      </rings>
+    </position>
+    <position id="01-31" isCalibration="1">
+      <roi x1="643" y1="280" x2="725" y2="308" />
+      <rings>
+        <ring index="1" cx="711" cy="294" radius="1" color_Index="0" />
+        <ring index="2" cx="654" cy="295" radius="1" color_Index="1" />
+        <ring index="3" cx="712" cy="292" radius="1" color_Index="0" />
+        <ring index="4" cx="700" cy="294" radius="1" color_Index="5" />
+        <ring index="5" cx="713" cy="295" radius="1" color_Index="0" />
+      </rings>
+    </position>
+    <position id="01-32" isCalibration="1">
+      <roi x1="329" y1="396" x2="508" y2="427" />
+      <rings>
+        <ring index="1" cx="360" cy="418" radius="1" color_Index="0" />
+        <ring index="2" cx="387" cy="417" radius="1" color_Index="1" />
+        <ring index="3" cx="403" cy="416" radius="1" color_Index="0" />
+        <ring index="4" cx="429" cy="417" radius="1" color_Index="5" />
+        <ring index="5" cx="439" cy="417" radius="1" color_Index="1" />
+      </rings>
+    </position>
+    <position id="01-33" isCalibration="1">
+      <roi x1="337" y1="396" x2="748" y2="430" />
+      <rings>
+        <ring index="1" cx="403" cy="410" radius="1" color_Index="0" />
+        <ring index="2" cx="440" cy="413" radius="1" color_Index="1" />
+        <ring index="3" cx="456" cy="415" radius="1" color_Index="0" />
+        <ring index="4" cx="471" cy="416" radius="1" color_Index="5" />
+        <ring index="5" cx="482" cy="417" radius="1" color_Index="2" />
+      </rings>
+    </position>
+    <position id="01-34" isCalibration="1">
+      <roi x1="302" y1="403" x2="510" y2="450" />
+      <rings>
+        <ring index="1" cx="333" cy="431" radius="1" color_Index="0" />
+        <ring index="2" cx="365" cy="431" radius="1" color_Index="1" />
+        <ring index="3" cx="397" cy="432" radius="1" color_Index="0" />
+        <ring index="4" cx="427" cy="432" radius="1" color_Index="5" />
+        <ring index="5" cx="445" cy="431" radius="1" color_Index="3" />
+      </rings>
+    </position>
+    <position id="01-35" isCalibration="1">
+      <roi x1="325" y1="416" x2="450" y2="445" />
+      <rings>
+        <ring index="1" cx="342" cy="433" radius="1" color_Index="0" />
+        <ring index="2" cx="367" cy="432" radius="1" color_Index="1" />
+        <ring index="3" cx="381" cy="432" radius="1" color_Index="0" />
+        <ring index="4" cx="395" cy="433" radius="1" color_Index="5" />
+        <ring index="5" cx="412" cy="433" radius="1" color_Index="4" />
+      </rings>
+    </position>
+    <position id="01-36" isCalibration="1">
+      <roi x1="341" y1="419" x2="473" y2="440" />
+      <rings>
+        <ring index="1" cx="370" cy="436" radius="1" color_Index="0" />
+        <ring index="2" cx="389" cy="432" radius="1" color_Index="1" />
+        <ring index="3" cx="407" cy="432" radius="1" color_Index="0" />
+        <ring index="4" cx="437" cy="432" radius="1" color_Index="5" />
+        <ring index="5" cx="454" cy="432" radius="1" color_Index="5" />
+      </rings>
+    </position>
+    <position id="01-37" isCalibration="1">
+      <roi x1="323" y1="418" x2="511" y2="454" />
+      <rings>
+        <ring index="1" cx="345" cy="437" radius="1" color_Index="0" />
+        <ring index="2" cx="373" cy="434" radius="1" color_Index="1" />
+        <ring index="3" cx="396" cy="433" radius="1" color_Index="1" />
+        <ring index="4" cx="417" cy="434" radius="1" color_Index="0" />
+        <ring index="5" cx="437" cy="434" radius="1" color_Index="0" />
+      </rings>
+    </position>
+    <position id="01-38" isCalibration="1">
+      <roi x1="321" y1="412" x2="491" y2="447" />
+      <rings>
+        <ring index="1" cx="350" cy="432" radius="1" color_Index="0" />
+        <ring index="2" cx="373" cy="430" radius="1" color_Index="1" />
+        <ring index="3" cx="397" cy="430" radius="1" color_Index="1" />
+        <ring index="4" cx="413" cy="429" radius="1" color_Index="0" />
+        <ring index="5" cx="440" cy="430" radius="1" color_Index="1" />
+      </rings>
+    </position>
+    <position id="01-39" isCalibration="1">
+      <roi x1="324" y1="396" x2="500" y2="429" />
+      <rings>
+        <ring index="1" cx="352" cy="419" radius="1" color_Index="0" />
+        <ring index="2" cx="387" cy="418" radius="1" color_Index="1" />
+        <ring index="3" cx="405" cy="417" radius="1" color_Index="1" />
+        <ring index="4" cx="427" cy="417" radius="1" color_Index="0" />
+        <ring index="5" cx="444" cy="418" radius="1" color_Index="2" />
+      </rings>
+    </position>
+    <position id="01-40" isCalibration="1">
+      <roi x1="302" y1="405" x2="464" y2="432" />
+      <rings>
+        <ring index="1" cx="329" cy="417" radius="1" color_Index="0" />
+        <ring index="2" cx="347" cy="418" radius="1" color_Index="1" />
+        <ring index="3" cx="362" cy="418" radius="1" color_Index="1" />
+        <ring index="4" cx="382" cy="419" radius="1" color_Index="0" />
+        <ring index="5" cx="405" cy="418" radius="1" color_Index="3" />
+      </rings>
+    </position>
+    <position id="01-41" isCalibration="1">
+      <roi x1="296" y1="412" x2="464" y2="434" />
+      <rings>
+        <ring index="1" cx="325" cy="424" radius="1" color_Index="0" />
+        <ring index="2" cx="341" cy="424" radius="1" color_Index="1" />
+        <ring index="3" cx="362" cy="422" radius="1" color_Index="1" />
+        <ring index="4" cx="386" cy="421" radius="1" color_Index="0" />
+        <ring index="5" cx="394" cy="421" radius="1" color_Index="4" />
+      </rings>
+    </position>
+    <position id="01-42" isCalibration="1">
+      <roi x1="322" y1="410" x2="478" y2="435" />
+      <rings>
+        <ring index="1" cx="343" cy="427" radius="1" color_Index="0" />
+        <ring index="2" cx="366" cy="426" radius="1" color_Index="1" />
+        <ring index="3" cx="385" cy="426" radius="1" color_Index="1" />
+        <ring index="4" cx="398" cy="425" radius="1" color_Index="0" />
+        <ring index="5" cx="415" cy="425" radius="1" color_Index="5" />
+      </rings>
+    </position>
+    <position id="01-43" isCalibration="1">
+      <roi x1="309" y1="414" x2="483" y2="437" />
+      <rings>
+        <ring index="1" cx="344" cy="426" radius="1" color_Index="0" />
+        <ring index="2" cx="367" cy="427" radius="1" color_Index="1" />
+        <ring index="3" cx="391" cy="427" radius="1" color_Index="1" />
+        <ring index="4" cx="414" cy="428" radius="1" color_Index="1" />
+        <ring index="5" cx="429" cy="428" radius="1" color_Index="0" />
+      </rings>
+    </position>
+    <position id="01-44" isCalibration="1">
+      <roi x1="312" y1="405" x2="476" y2="442" />
+      <rings>
+        <ring index="1" cx="339" cy="431" radius="1" color_Index="0" />
+        <ring index="2" cx="360" cy="428" radius="1" color_Index="1" />
+        <ring index="3" cx="382" cy="426" radius="1" color_Index="1" />
+        <ring index="4" cx="401" cy="425" radius="1" color_Index="1" />
+        <ring index="5" cx="423" cy="426" radius="1" color_Index="1" />
+      </rings>
+    </position>
+    <position id="01-04" isCalibration="1">
+      <roi x1="527" y1="292" x2="623" y2="318" />
+      <rings>
+        <ring index="1" cx="612" cy="300" radius="1" color_Index="0" />
+        <ring index="2" cx="542" cy="307" radius="1" color_Index="1" />
+        <ring index="3" cx="619" cy="300" radius="1" color_Index="0" />
+        <ring index="4" cx="616" cy="304" radius="1" color_Index="0" />
+        <ring index="5" cx="565" cy="306" radius="1" color_Index="3" />
+      </rings>
+    </position>
+  </camera>
+  <camera workerId="3" cameraIndex="3">
+    <position id="02-01" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="2" />
+      </rings>
+    </position>
+    <position id="02-02" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="3" />
+      </rings>
+    </position>
+    <position id="02-03" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="4" />
+      </rings>
+    </position>
+    <position id="02-04" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="5" />
+      </rings>
+    </position>
+    <position id="02-05" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="0" />
+      </rings>
+    </position>
+    <position id="02-06" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="1" />
+      </rings>
+    </position>
+    <position id="02-07" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="2" />
+      </rings>
+    </position>
+    <position id="02-08" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="3" />
+      </rings>
+    </position>
+    <position id="02-09" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="4" />
+      </rings>
+    </position>
+    <position id="02-10" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="5" />
+      </rings>
+    </position>
+    <position id="02-11" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="0" />
+      </rings>
+    </position>
+    <position id="02-12" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="1" />
+      </rings>
+    </position>
+    <position id="02-13" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="2" />
+      </rings>
+    </position>
+    <position id="02-14" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="3" />
+      </rings>
+    </position>
+    <position id="02-15" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="4" />
+      </rings>
+    </position>
+    <position id="02-16" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="5" />
+      </rings>
+    </position>
+    <position id="02-17" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="0" />
+      </rings>
+    </position>
+    <position id="02-18" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="1" />
+      </rings>
+    </position>
+    <position id="02-19" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="2" />
+      </rings>
+    </position>
+    <position id="02-20" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="3" />
+      </rings>
+    </position>
+    <position id="02-21" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="4" />
+      </rings>
+    </position>
+    <position id="02-22" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="5" />
+      </rings>
+    </position>
+  </camera>
+  <camera workerId="4" cameraIndex="4">
+    <position id="02-23" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="0" />
+      </rings>
+    </position>
+    <position id="02-24" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="1" />
+      </rings>
+    </position>
+    <position id="02-25" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="2" />
+      </rings>
+    </position>
+    <position id="02-26" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="3" />
+      </rings>
+    </position>
+    <position id="02-27" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="4" />
+      </rings>
+    </position>
+    <position id="02-28" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="5" />
+      </rings>
+    </position>
+    <position id="02-29" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="0" />
+      </rings>
+    </position>
+    <position id="02-30" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="1" />
+      </rings>
+    </position>
+    <position id="02-31" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="2" />
+      </rings>
+    </position>
+    <position id="02-32" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="3" />
+      </rings>
+    </position>
+    <position id="02-33" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="4" />
+      </rings>
+    </position>
+    <position id="02-34" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="5" />
+      </rings>
+    </position>
+    <position id="02-35" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="0" />
+      </rings>
+    </position>
+    <position id="02-36" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="1" />
+      </rings>
+    </position>
+    <position id="02-37" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="2" />
+      </rings>
+    </position>
+    <position id="02-38" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="3" />
+      </rings>
+    </position>
+    <position id="02-39" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="4" />
+      </rings>
+    </position>
+    <position id="02-40" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="5" />
+      </rings>
+    </position>
+    <position id="02-41" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="0" />
+      </rings>
+    </position>
+    <position id="02-42" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="1" />
+      </rings>
+    </position>
+    <position id="02-43" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="2" />
+      </rings>
+    </position>
+    <position id="02-44" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="3" />
+      </rings>
+    </position>
+  </camera>
+  <camera workerId="5" cameraIndex="5">
+    <position id="03-01" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="4" />
+      </rings>
+    </position>
+    <position id="03-02" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="5" />
+      </rings>
+    </position>
+    <position id="03-03" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="0" />
+      </rings>
+    </position>
+    <position id="03-04" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="1" />
+      </rings>
+    </position>
+    <position id="03-05" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="2" />
+      </rings>
+    </position>
+    <position id="03-06" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="3" />
+      </rings>
+    </position>
+    <position id="03-07" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="4" />
+      </rings>
+    </position>
+    <position id="03-08" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="5" />
+      </rings>
+    </position>
+    <position id="03-09" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="0" />
+      </rings>
+    </position>
+    <position id="03-10" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="1" />
+      </rings>
+    </position>
+    <position id="03-11" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="2" />
+      </rings>
+    </position>
+    <position id="03-12" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="3" />
+      </rings>
+    </position>
+    <position id="03-13" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="4" />
+      </rings>
+    </position>
+    <position id="03-14" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="5" />
+      </rings>
+    </position>
+    <position id="03-15" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="0" />
+      </rings>
+    </position>
+    <position id="03-16" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="1" />
+      </rings>
+    </position>
+    <position id="03-17" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="2" />
+      </rings>
+    </position>
+    <position id="03-18" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="3" />
+      </rings>
+    </position>
+    <position id="03-19" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="4" />
+      </rings>
+    </position>
+    <position id="03-20" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="5" />
+      </rings>
+    </position>
+    <position id="03-21" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="0" />
+      </rings>
+    </position>
+    <position id="03-22" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="1" />
+      </rings>
+    </position>
+  </camera>
+  <camera workerId="6" cameraIndex="6">
+    <position id="03-23" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="2" />
+      </rings>
+    </position>
+    <position id="03-24" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="3" />
+      </rings>
+    </position>
+    <position id="03-25" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="4" />
+      </rings>
+    </position>
+    <position id="03-26" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="5" />
+      </rings>
+    </position>
+    <position id="03-27" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="0" />
+      </rings>
+    </position>
+    <position id="03-28" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="1" />
+      </rings>
+    </position>
+    <position id="03-29" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="2" />
+      </rings>
+    </position>
+    <position id="03-30" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="3" />
+      </rings>
+    </position>
+    <position id="03-31" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="4" />
+      </rings>
+    </position>
+    <position id="03-32" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="5" />
+      </rings>
+    </position>
+    <position id="03-33" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="0" />
+      </rings>
+    </position>
+    <position id="03-34" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="1" />
+      </rings>
+    </position>
+    <position id="03-35" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="2" />
+      </rings>
+    </position>
+    <position id="03-36" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="3" />
+      </rings>
+    </position>
+    <position id="03-37" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="4" />
+      </rings>
+    </position>
+    <position id="03-38" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="5" />
+      </rings>
+    </position>
+    <position id="03-39" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="0" />
+      </rings>
+    </position>
+    <position id="03-40" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="1" />
+      </rings>
+    </position>
+    <position id="03-41" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="2" />
+      </rings>
+    </position>
+    <position id="03-42" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="3" />
+      </rings>
+    </position>
+    <position id="03-43" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="4" />
+      </rings>
+    </position>
+    <position id="03-44" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="5" />
+      </rings>
+    </position>
+  </camera>
+  <camera workerId="7" cameraIndex="7">
+    <position id="04-01" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="0" />
+      </rings>
+    </position>
+    <position id="04-02" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="1" />
+      </rings>
+    </position>
+    <position id="04-03" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="2" />
+      </rings>
+    </position>
+    <position id="04-04" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="3" />
+      </rings>
+    </position>
+    <position id="04-05" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="4" />
+      </rings>
+    </position>
+    <position id="04-06" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="5" />
+      </rings>
+    </position>
+    <position id="04-07" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="0" />
+      </rings>
+    </position>
+    <position id="04-08" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="1" />
+      </rings>
+    </position>
+    <position id="04-09" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="2" />
+      </rings>
+    </position>
+    <position id="04-10" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="3" />
+      </rings>
+    </position>
+    <position id="04-11" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="4" />
+      </rings>
+    </position>
+    <position id="04-12" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="5" />
+      </rings>
+    </position>
+    <position id="04-13" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="0" />
+      </rings>
+    </position>
+    <position id="04-14" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="1" />
+      </rings>
+    </position>
+    <position id="04-15" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="2" />
+      </rings>
+    </position>
+    <position id="04-16" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="3" />
+      </rings>
+    </position>
+    <position id="04-17" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="4" />
+      </rings>
+    </position>
+    <position id="04-18" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="5" />
+      </rings>
+    </position>
+    <position id="04-19" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="0" />
+      </rings>
+    </position>
+    <position id="04-20" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="1" />
+      </rings>
+    </position>
+    <position id="04-21" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="2" />
+      </rings>
+    </position>
+    <position id="04-22" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="3" />
+      </rings>
+    </position>
+  </camera>
+  <camera workerId="8" cameraIndex="8">
+    <position id="04-23" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="4" />
+      </rings>
+    </position>
+    <position id="04-24" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="5" />
+      </rings>
+    </position>
+    <position id="04-25" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="0" />
+      </rings>
+    </position>
+    <position id="04-26" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="1" />
+      </rings>
+    </position>
+    <position id="04-27" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="2" />
+      </rings>
+    </position>
+    <position id="04-28" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="3" />
+      </rings>
+    </position>
+    <position id="04-29" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="4" />
+      </rings>
+    </position>
+    <position id="04-30" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="5" />
+      </rings>
+    </position>
+    <position id="04-31" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="0" />
+      </rings>
+    </position>
+    <position id="04-32" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="1" />
+      </rings>
+    </position>
+    <position id="04-33" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="2" />
+      </rings>
+    </position>
+    <position id="04-34" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="3" />
+      </rings>
+    </position>
+    <position id="04-35" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="4" />
+      </rings>
+    </position>
+    <position id="04-36" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="5" />
+      </rings>
+    </position>
+    <position id="04-37" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="0" />
+      </rings>
+    </position>
+    <position id="04-38" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="1" />
+      </rings>
+    </position>
+    <position id="04-39" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="2" />
+      </rings>
+    </position>
+    <position id="04-40" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="3" />
+      </rings>
+    </position>
+    <position id="04-41" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="4" />
+      </rings>
+    </position>
+    <position id="04-42" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="5" />
+      </rings>
+    </position>
+    <position id="04-43" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="0" />
+      </rings>
+    </position>
+    <position id="04-44" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="1" />
+      </rings>
+    </position>
+  </camera>
+  <camera workerId="9" cameraIndex="9">
+    <position id="05-01" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="2" />
+      </rings>
+    </position>
+    <position id="05-02" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="3" />
+      </rings>
+    </position>
+    <position id="05-03" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="4" />
+      </rings>
+    </position>
+    <position id="05-04" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="5" />
+      </rings>
+    </position>
+    <position id="05-05" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="0" />
+      </rings>
+    </position>
+    <position id="05-06" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="1" />
+      </rings>
+    </position>
+    <position id="05-07" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="2" />
+      </rings>
+    </position>
+    <position id="05-08" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="3" />
+      </rings>
+    </position>
+    <position id="05-09" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="4" />
+      </rings>
+    </position>
+    <position id="05-10" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="5" />
+      </rings>
+    </position>
+    <position id="05-11" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="0" />
+      </rings>
+    </position>
+    <position id="05-12" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="1" />
+      </rings>
+    </position>
+    <position id="05-13" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="2" />
+      </rings>
+    </position>
+    <position id="05-14" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="3" />
+      </rings>
+    </position>
+    <position id="05-15" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="4" />
+      </rings>
+    </position>
+    <position id="05-16" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="5" />
+      </rings>
+    </position>
+    <position id="05-17" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="0" />
+      </rings>
+    </position>
+    <position id="05-18" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="1" />
+      </rings>
+    </position>
+    <position id="05-19" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="2" />
+      </rings>
+    </position>
+    <position id="05-20" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="3" />
+      </rings>
+    </position>
+  </camera>
+  <camera workerId="10" cameraIndex="10">
+    <position id="05-21" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="4" />
+      </rings>
+    </position>
+    <position id="05-22" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="2" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="5" />
+      </rings>
+    </position>
+    <position id="05-23" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="0" />
+      </rings>
+    </position>
+    <position id="05-24" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="1" />
+      </rings>
+    </position>
+    <position id="05-25" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="2" />
+      </rings>
+    </position>
+    <position id="05-26" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="3" />
+      </rings>
+    </position>
+    <position id="05-27" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="4" />
+      </rings>
+    </position>
+    <position id="05-28" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="3" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="5" />
+      </rings>
+    </position>
+    <position id="05-29" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="0" />
+      </rings>
+    </position>
+    <position id="05-30" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="1" />
+      </rings>
+    </position>
+    <position id="05-31" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="2" />
+      </rings>
+    </position>
+    <position id="05-32" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="3" />
+      </rings>
+    </position>
+    <position id="05-33" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="4" />
+      </rings>
+    </position>
+    <position id="05-34" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="4" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="5" />
+      </rings>
+    </position>
+    <position id="05-35" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="0" />
+      </rings>
+    </position>
+    <position id="05-36" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="1" />
+      </rings>
+    </position>
+    <position id="05-37" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="2" />
+      </rings>
+    </position>
+    <position id="05-38" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="3" />
+      </rings>
+    </position>
+    <position id="05-39" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="4" />
+      </rings>
+    </position>
+    <position id="05-40" isCalibration="0">
+      <roi x1="0" y1="0" x2="1280" y2="720" />
+      <rings>
+        <ring index="1" cx="0" cy="0" radius="0" color_Index="0" />
+        <ring index="2" cx="0" cy="0" radius="0" color_Index="1" />
+        <ring index="3" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="4" cx="0" cy="0" radius="0" color_Index="5" />
+        <ring index="5" cx="0" cy="0" radius="0" color_Index="5" />
+      </rings>
+    </position>
+  </camera>
+</ringLayout>

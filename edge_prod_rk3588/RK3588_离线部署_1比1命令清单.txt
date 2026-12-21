@@ -1,0 +1,285 @@
+RK3588 / 麒麟裸板离线部署 1:1 命令清单
+============================================================
+适用场景：
+  板端不便联网、不便SSH；本机电脑与板端通过网线直连或U盘拷贝。
+  默认参数：
+    板端IP = 192.168.1.50
+    电脑IP = 192.168.1.10
+    掩码   = 255.255.255.0
+    端口   = 9000
+
+交付包：
+  edge_prod_rk3588_部署包_20261221.zip
+  解压后目录：edge_prod_rk3588/
+
+============================================================
+第0步：本机电脑设置，Windows PowerShell管理员执行
+============================================================
+
+查看网卡名称：
+
+Get-NetAdapter
+
+把连接板端的网卡改成静态IP，示例网卡名为“以太网”，请按实际替换：
+
+netsh interface ip set address name="以太网" static 192.168.1.10 255.255.255.0
+
+验证：
+
+ipconfig
+ping 192.168.1.50
+
+恢复DHCP用：
+
+netsh interface ip set address name="以太网" dhcp
+
+注意：
+  网线直连时不要填网关。
+  如果电脑有多个网卡，关闭不用的网卡，避免路由走错。
+
+============================================================
+第1步：准备U盘
+============================================================
+
+把以下文件复制到U盘根目录：
+
+  edge_prod_rk3588_部署包_20261221.zip
+
+如果板端系统没有 python3 / numpy / cv2，还要在同版本aarch64麒麟机器上准备离线deb：
+
+sudo mkdir -p /media/usb/kylin_debs
+sudo apt-get clean
+sudo apt-get install --download-only -y \
+  python3 python3-pip python3-venv \
+  python3-numpy python3-opencv \
+  v4l-utils iproute2 net-tools
+sudo cp /var/cache/apt/archives/*.deb /media/usb/kylin_debs/
+
+注意：
+  deb包必须和板端系统版本、CPU架构一致；通常是 aarch64 麒麟V10。
+  如果板端镜像已经自带 python3/numpy/cv2，可跳过这一步。
+
+============================================================
+第2步：板端初始网络设置，串口/显示器执行
+============================================================
+
+查看网卡：
+
+ip link
+
+设置板端静态IP。优先nmcli：
+
+IFACE=$(ip -o link show | awk -F': ' '$2 !~ /^lo/ {print $2; exit}')
+echo "IFACE=$IFACE"
+
+CON=$(nmcli -t -f NAME,TYPE,DEVICE con show --active 2>/dev/null | awk -F: -v d="$IFACE" '$3==d {print $1; exit}')
+if [ -z "$CON" ]; then
+  CON="edge-static-$IFACE"
+  sudo nmcli con add type ethernet ifname "$IFACE" con-name "$CON"
+fi
+
+sudo nmcli con mod "$CON" ipv4.addresses 192.168.1.50/24
+sudo nmcli con mod "$CON" ipv4.gateway ""
+sudo nmcli con mod "$CON" ipv4.dns ""
+sudo nmcli con mod "$CON" ipv4.method manual
+sudo nmcli con mod "$CON" connection.autoconnect yes
+sudo nmcli con up "$CON"
+
+ip addr show "$IFACE"
+
+如果系统没有nmcli，临时直接配IP：
+
+IFACE=eth0
+sudo ip link set "$IFACE" up
+sudo ip addr flush dev "$IFACE"
+sudo ip addr add 192.168.1.50/24 dev "$IFACE"
+
+验证，板端执行：
+
+ping -c 4 192.168.1.10
+
+本机电脑PowerShell执行：
+
+ping 192.168.1.50
+
+============================================================
+第3步：板端安装离线依赖
+============================================================
+
+如果板端已有 python3/numpy/cv2，先检查：
+
+python3 -c "import sys,numpy,cv2; print(sys.version); print(numpy.__version__, cv2.__version__)"
+
+能打印版本就跳到第4步。
+
+如果需要离线安装：
+
+sudo dpkg -i /media/usb/kylin_debs/*.deb
+
+再次检查：
+
+python3 -c "import sys,numpy,cv2; print(sys.version); print(numpy.__version__, cv2.__version__)"
+
+============================================================
+第4步：板端部署代码
+============================================================
+
+U盘插入板端后执行：
+
+sudo mkdir -p /opt/edge-smartcabinet
+sudo python3 -m zipfile -e /media/usb/edge_prod_rk3588_部署包_20261221.zip /opt/
+sudo cp -a /opt/edge_prod_rk3588/. /opt/edge-smartcabinet/
+sudo chown -R root:root /opt/edge-smartcabinet
+sudo chmod +x /opt/edge-smartcabinet/start_edge.sh
+
+如果U盘挂载路径不是 /media/usb，先执行：
+
+lsblk
+df -h
+find /media /mnt -maxdepth 3 -name "edge_prod_rk3588_部署包_20261221.zip" 2>/dev/null
+
+============================================================
+第5步：创建虚拟环境和运行目录
+============================================================
+
+cd /opt/edge-smartcabinet
+sudo python3 -m venv --system-site-packages .venv
+sudo .venv/bin/python -c "import sys,numpy,cv2; print('venv ok', numpy.__version__, cv2.__version__)"
+
+sudo mkdir -p logs output/capture output/recog
+for i in $(seq 1 10); do
+  sudo mkdir -p "output/capture/w${i}" "output/recog/w${i}"
+done
+sudo chmod -R 775 logs output
+
+============================================================
+第6步：确认TCP监听全部网卡
+============================================================
+
+grep -n "^host\|^port" /opt/edge-smartcabinet/edge/config/config.ini
+
+必须是：
+
+host = 0.0.0.0
+port = 9000
+
+如果不是，执行：
+
+sudo sed -i 's/^host[[:space:]]*=.*/host = 0.0.0.0/' /opt/edge-smartcabinet/edge/config/config.ini
+sudo sed -i 's/^port[[:space:]]*=.*/port = 9000/' /opt/edge-smartcabinet/edge/config/config.ini
+
+============================================================
+第7步：摄像头检查
+============================================================
+
+sudo usermod -aG video root || true
+ls -l /dev/video*
+v4l2-ctl --list-devices
+
+逐个确认：
+
+for i in 0 1 2 3 4 5 6 7 8 9; do
+  echo "=== /dev/video${i} ==="
+  timeout 3 v4l2-ctl -d "/dev/video${i}" --info 2>/dev/null | head -20 || echo "not available"
+done
+
+如需稳定路径绑定：
+
+ls -l /dev/v4l/by-id/
+for p in /dev/v4l/by-id/*; do echo "$p -> $(readlink -f "$p")"; done
+
+编辑：
+
+sudo nano /opt/edge-smartcabinet/edge/config/config.ini
+
+示例，路径按现场替换：
+
+camera_identity_1 = /dev/v4l/by-id/usb-xxxx-video-index0
+camera_identity_2 = /dev/v4l/by-id/usb-yyyy-video-index0
+
+============================================================
+第8步：前台启动验证
+============================================================
+
+cd /opt/edge-smartcabinet
+PYTHON_BIN=/opt/edge-smartcabinet/.venv/bin/python ./start_edge.sh
+
+另开终端检查：
+
+ss -lntp | grep 9000
+tail -f /opt/edge-smartcabinet/logs/ALL_*.log
+
+停止前台程序：Ctrl+C
+
+============================================================
+第9步：配置systemd开机自启
+============================================================
+
+sudo tee /etc/systemd/system/edge-smartcabinet.service >/dev/null <<'EOF'
+[Unit]
+Description=Smart Cabinet Edge Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/edge-smartcabinet
+Environment=PYTHONPATH=/opt/edge-smartcabinet
+Environment=PYTHONUTF8=1
+Environment=PYTHONIOENCODING=utf-8
+ExecStart=/opt/edge-smartcabinet/.venv/bin/python -m edge.main
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable edge-smartcabinet
+sudo systemctl start edge-smartcabinet
+
+sudo systemctl status edge-smartcabinet --no-pager
+journalctl -u edge-smartcabinet -f
+
+============================================================
+第10步：本机电脑最终验证
+============================================================
+
+Windows PowerShell执行：
+
+ping 192.168.1.50
+Test-NetConnection 192.168.1.50 -Port 9000
+
+上位机软件填：
+
+IP   = 192.168.1.50
+端口 = 9000
+
+板端执行：
+
+ss -lntp | grep 9000
+tail -f /opt/edge-smartcabinet/logs/ALL_*.log
+
+============================================================
+回滚
+============================================================
+
+停止服务：
+
+sudo systemctl stop edge-smartcabinet
+sudo systemctl disable edge-smartcabinet
+
+恢复本机电脑DHCP：
+
+netsh interface ip set address name="以太网" dhcp
+
+删除部署目录：
+
+sudo rm -rf /opt/edge-smartcabinet
+sudo rm -f /etc/systemd/system/edge-smartcabinet.service
+sudo systemctl daemon-reload

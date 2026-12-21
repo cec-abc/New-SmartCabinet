@@ -15,7 +15,7 @@
 | FakeRecognitionSink | IRecognitionSink | 记录 `onRecognitionResult` / `onRecognitionError` | 回调上抛、成功/失败互不影响的具体值断言 |
 | FakeLogger | ILogger | 记录 `info` / `error` 及 `exception` | 举证「查表未命中记 error 不中断」「超时异常码 INFERENCE_TIMEOUT」 |
 | 注入 `timeoutRunner` / `frameLoader` | — | 抛 `TimeoutError` / 抛 `OSError` / Barrier 并发阻塞 | 3s 超时、内置异常跨边界转换、trigger 立即返回，全部确定性举证 |
-| 注入 `classItemMap` / `roiBindMap` / `roiConfig` | — | 命中、未命中、ROI 未绑定 | 空间归集与查表校验不依赖真实查表文件 |
+| 注入 `roiBindMap` / `roiConfig` | — | 命中、未命中、ROI 未绑定 | 空间归集与查表校验不依赖真实查表文件 |
 
 ## ③ 用例表
 | 用例名 | 输入 | 预期 | 实际 | 结论 |

@@ -41,6 +41,8 @@ WINDOW_HEIGHT: int = 860
 TICK_MS: int = 100
 ## @brief 自动请求默认周期秒数
 DEFAULT_AUTO_INTERVAL_SEC: float = 4.0
+## @brief 自动请求首次启动延迟秒数，等待边缘机相机与曝光稳定
+AUTO_START_DELAY_SEC: float = 5.0
 ## @brief 自动请求最小周期秒数，防止误填0导致刷屏
 MIN_AUTO_INTERVAL_SEC: float = 0.2
 ## @brief 秒转毫秒系数
@@ -68,6 +70,7 @@ class SimulatorApp:
         self._link = LinkMonitor(self._events)
         self._requestSeq = 0
         self._autoJob: str | None = None
+        self._autoFirstPending: bool = True
         self._lastPeriodicFrame: dict[str, object] | None = None
         self._lastAckFrame: dict[str, object] | None = None
         self._buildWindow()
@@ -307,12 +310,15 @@ class SimulatorApp:
     #  @return 无
     def _onAutoChanged(self) -> None:
         if self._autoVar.get():
+            self._autoFirstPending = True
             self._log(
-                f"已开启周期自动发送，间隔 {self._autoIntervalSec():g} 秒",
+                f"已开启周期自动发送，首次延迟 {AUTO_START_DELAY_SEC:g} 秒，"
+                f"之后间隔 {self._autoIntervalSec():g} 秒",
             )
             self._scheduleAutoSend()
         else:
             self._cancelAutoSend()
+            self._autoFirstPending = True
             self._log("已关闭周期自动发送")
 
     ## @brief 取消已排队的自动发送
@@ -329,7 +335,11 @@ class SimulatorApp:
         self._cancelAutoSend()
         if not self._autoVar.get():
             return
-        delayMs = int(self._autoIntervalSec() * MILLISECONDS_PER_SECOND)
+        delaySec = (
+            AUTO_START_DELAY_SEC if self._autoFirstPending
+            else self._autoIntervalSec()
+        )
+        delayMs = int(delaySec * MILLISECONDS_PER_SECOND)
         self._autoJob = self._root.after(delayMs, self._onAutoSendReq)
 
     ## @brief 自动发送回调；先发送再排下一次，保证全程只有一个定时器
@@ -338,6 +348,7 @@ class SimulatorApp:
         self._autoJob = None
         if not self._autoVar.get():
             return
+        self._autoFirstPending = False
         self._sendRecognizeReq(showWarning=False)
         self._scheduleAutoSend()
 
@@ -436,10 +447,16 @@ class SimulatorApp:
         if event.status == STATUS_CONNECTED:
             self._linkVar.set("链路：已连接")
             self._linkLabel.configure(foreground="#1a7f37")
+            if self._autoVar.get():
+                self._autoFirstPending = True
+                self._scheduleAutoSend()
         elif event.status == STATUS_DISCONNECTED:
             self._linkVar.set("链路：已断开")
             self._linkLabel.configure(foreground="#c5221f")
             self._reqStatusVar.set("链路已断开")
+            self._autoFirstPending = True
+            if self._autoVar.get():
+                self._scheduleAutoSend()
         elif event.status == STATUS_LISTENING:
             self._linkVar.set("链路：监听中，等待边缘机连入")
             self._linkLabel.configure(foreground="#b06000")

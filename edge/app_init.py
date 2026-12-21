@@ -7,7 +7,7 @@ import re
 import shutil
 import sys
 import xml.etree.ElementTree as ElementTree
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -35,11 +35,21 @@ from edge.exceptions import EdgeError, ErrorCode
 from edge.infra.camera_identity import (
     CAMERA_IDENTITY_KEY_PREFIX,
     CAMERA_IDENTITY_PROBE_MAX_KEY,
+    DEFAULT_CAMERA_IDENTITY_PROBE_MAX,
+    IDENTITY_LOCATION_MISSING,
+    IDENTITY_PATH_MISSING,
+    IDENTITY_PNP_MISSING,
+    CameraBinding,
     bindingAddresses,
     bindingSummary,
+    buildUsbLocationIndexMap,
     readCameraIdentities,
+    readIdentityProbeMax,
+    readUsbCameraLocations,
     resolveCameraBindings,
+    resolvePnpIdentityToIndex,
 )
+from edge.infra.color_code_constants import WILDCARD_CODE
 from edge.infra.color_ring_config_provider import (
     loadColorRingRuntimeConfig,
 )
@@ -187,6 +197,16 @@ MAPPING_SYNC_RESULT_FAIL: int = 0
 MAPPING_SYNC_MESSAGE_OK: str = "ok"
 ## @brief 映射表原子写临时文件后缀
 MAPPING_TABLE_TMP_SUFFIX: str = ".tmp"
+## @brief USB位置快照缓存秒数配置键；运行期巡检复用，避免每次请求触发WMI
+USB_LOCATION_CACHE_TTL_KEY: str = "usb_location_cache_ttl_sec"
+## @brief USB位置快照缓存缺省秒数
+DEFAULT_USB_LOCATION_CACHE_TTL_SEC: float = 1.0
+## @brief 摄像头巡检周期配置键
+CAMERA_PROBE_INTERVAL_KEY: str = "camera_probe_interval_sec"
+## @brief 摄像头巡检周期缺省秒数
+DEFAULT_CAMERA_PROBE_INTERVAL_SEC: float = 0.5
+## @brief 采集中是否额外取帧探测配置键
+PROBE_READ_FRAME_DURING_CAPTURE_KEY: str = "probe_read_frame_during_capture"
 
 ## @brief 映射同步幂等缓存：request_id -> 已成功处理的回执帧，重复请求直接复用
 MAPPING_SYNC_ACK_CACHE: dict[str, dict[str, object]] = {}
@@ -366,6 +386,12 @@ class AssemblyParts:
     dedupStrategy: str = DEFAULT_DEDUP_STRATEGY
     ## @brief 出网单帧安全阈值字节数；为空时按单帧上限派生
     safeFrameLimitBytes: int | None = None
+    ## @brief USB位置快照缓存秒数
+    usbLocationCacheTtlSec: float = DEFAULT_USB_LOCATION_CACHE_TTL_SEC
+    ## @brief 摄像头巡检周期秒数
+    cameraProbeIntervalSec: float = DEFAULT_CAMERA_PROBE_INTERVAL_SEC
+    ## @brief 采集中是否额外取帧探测设备
+    probeReadFrameDuringCapture: bool = False
 
 
 ## @brief 系统初始化：只初始化模块，不启采集/识别线程
@@ -379,6 +405,8 @@ def initializeModules(usb: UsbController, recognition: RecognitionController,
     logStarter()
     usb.init()
     reportCameraProbeSummary(usb, logger)
+    ## 链路启动前完成相机预热，避免首轮请求读到曝光未稳定的帧
+    usb.prepareCapture()
     recognition.init()
 
 
@@ -521,6 +549,8 @@ def buildUsbController(parts: AssemblyParts, sink: ICaptureSink,
         focusStableMs=parts.focusStableMs,
         cameraCount=len(parts.cameraIndices),
         frameSink=frameSink,
+        probeIntervalSec=parts.cameraProbeIntervalSec,
+        probeReadFrameDuringCapture=parts.probeReadFrameDuringCapture,
     )
 
 
@@ -531,9 +561,6 @@ def readCameraStatus(usb: UsbController) -> list[dict[str, object]]:
     return usb.getCameraStatus()
 
 
-## @brief 构造降级条目提供器：某路采集线程失败时按对照表补齐未识别条目
-#  @param rows ROI 对照表行
-#  @return 降级条目提供器
 ## @brief 构造降级条目提供器；色环引擎按 geometry/mapping 生成未识别条目
 #  @param engine 色环引擎；必须提供 degradedItemsForWorker
 #  @return 降级条目提供器
@@ -578,7 +605,7 @@ def handleRecognizeReq(signal: DecodedSignal, trigger: CaptureTrigger,
     capability.routeCapture(requestId, trigger)
 
 
-## @brief 校验并归一化 color_codes：恰 5 个 0~9，返回归一化元组，非法返回 None
+## @brief 校验并归一化 color_codes：恰 5 个 255（不判断位）或 0~5，非法返回 None
 #  @param rawCodes 帧内 color_codes 原值
 #  @return 归一化后的 5 位色码元组；非法返回 None
 def normalizeColorCodes(rawCodes: object) -> tuple[int, ...] | None:
@@ -599,7 +626,7 @@ def normalizeColorCodes(rawCodes: object) -> tuple[int, ...] | None:
                 return None
         else:
             return None
-        if not MAPPING_COLOR_CODE_MIN <= code <= MAPPING_COLOR_CODE_MAX:
+        if code != WILDCARD_CODE and not MAPPING_COLOR_CODE_MIN <= code <= MAPPING_COLOR_CODE_MAX:
             return None
         codes.append(code)
     return tuple(codes)
@@ -789,6 +816,7 @@ def buildSystem(parts: AssemblyParts) -> EdgeControl:
     recognition = RecognitionController(
         parts.engine, parts.recognitionDirs, control, parts.logger,
         capabilityAvailable=parts.recognitionCapability.isAvailable(),
+        queueWhileBusy=True,
     )
     tcp = TcpControlLayer(
         parts.socket, parts.logger, parts.backoffSeq, parts.maxFrameSize,
@@ -887,7 +915,7 @@ def defaultStamp() -> str:
 
 
 ## @brief 按相机索引顺序创建设备列表（只走真实相机取帧）
-#  @param cameraIndices 相机索引列表
+#  @param cameraAddresses 已解析的设备地址：Windows数字索引或Linux固定路径
 #  @param logger 可选日志器，设备层用它记对焦下发说明
 #  @param frameWidth 请求的采集宽度；0 表示用相机驱动默认档
 #  @param frameHeight 请求的采集高度；0 表示用相机驱动默认档
@@ -899,6 +927,8 @@ def buildCameraDevices(cameraAddresses: Sequence[str],
                        frameHeight: int = 0,
                        frameFourcc: str = "",
                        frameProfiles: Sequence[tuple[int, int, str]]
+                       | None = None,
+                       addressResolvers: Sequence[Callable[[], str] | None]
                        | None = None) -> list[ICameraDevice]:
     profiles: Sequence[tuple[int, int, str]] = (
         frameProfiles
@@ -906,18 +936,86 @@ def buildCameraDevices(cameraAddresses: Sequence[str],
         else [(frameWidth, frameHeight, frameFourcc) for _ in cameraAddresses]
     )
     devices: list[ICameraDevice] = []
-    for address, (profileWidth, profileHeight, profileFourcc) in zip(
-        cameraAddresses, profiles
+    resolvers = addressResolvers or [None] * len(cameraAddresses)
+    for index, (address, (profileWidth, profileHeight, profileFourcc)) in enumerate(
+        zip(cameraAddresses, profiles)
     ):
         devices.append(CameraFactory.createDevice(
             str(address), None,
             logger=logger,
+            addressResolver=resolvers[index] if index < len(resolvers) else None,
             frameSource=FRAME_SOURCE_CAMERA,
             frameWidth=profileWidth,
             frameHeight=profileHeight,
             frameFourcc=profileFourcc,
         ))
     return devices
+
+
+## @brief 构造运行期地址重解析回调；热插拔后按稳定身份重新定位当前OpenCV索引
+#  @param binding 稳定身份绑定
+#  @param fallbackAddress 开机解析出的地址，仅用于固定索引/路径类型回退
+#  @return 地址重解析回调；无稳定身份时返回None
+def buildCameraAddressResolver(binding: CameraBinding,
+                               fallbackAddress: str,
+                               identities: Mapping[int, str] | None = None,
+                               imageLibrary: Any | None = None,
+                               probeMax: int = DEFAULT_CAMERA_IDENTITY_PROBE_MAX,
+                               locationCacheTtlSec: float = 1.0,
+                               ) -> Callable[[], str] | None:
+    identityType = binding.identityType
+    if identityType in (
+        IDENTITY_LOCATION_MISSING, IDENTITY_PNP_MISSING, IDENTITY_PATH_MISSING,
+    ):
+        def resolveMissing() -> str:
+            if identityType == IDENTITY_PATH_MISSING and Path(binding.identity).exists():
+                return binding.identity
+            raise EdgeError(
+                ErrorCode.CAPTURE,
+                f"CAM{binding.cameraIndex} 绑定设备当前未接入: {binding.identity}",
+            )
+        return resolveMissing
+    if identityType == "location":
+        lastSignature: tuple[str, ...] = ()
+        lastAddress: str = ""
+
+        def resolveLocation() -> str:
+            nonlocal lastSignature, lastAddress
+            currentLocations = tuple(sorted(readUsbCameraLocations(
+                cacheTtlSec=locationCacheTtlSec,
+            )))
+            identityKey = binding.identity.strip().lower()
+            if identityKey not in currentLocations:
+                raise EdgeError(
+                    ErrorCode.CAPTURE,
+                    f"CAM{binding.cameraIndex} 绑定USB位置当前不存在: {binding.identity}",
+                )
+            if currentLocations == lastSignature and lastAddress:
+                return lastAddress
+            locationMap = buildUsbLocationIndexMap(
+                identities or {binding.cameraIndex: binding.identity},
+                imageLibrary or loadImageLibrary(),
+                probeMax,
+                forceRefresh=True,
+                cacheTtlSec=locationCacheTtlSec,
+            )
+            mappedAddress = locationMap.get(identityKey)
+            if mappedAddress is None:
+                raise EdgeError(
+                    ErrorCode.CAPTURE,
+                    f"CAM{binding.cameraIndex} 绑定USB位置当前无可用索引: {binding.identity}",
+                )
+            lastSignature = currentLocations
+            lastAddress = mappedAddress
+            return mappedAddress
+        return resolveLocation
+    if identityType == "pnp":
+        def resolvePnp() -> str:
+            return str(resolvePnpIdentityToIndex(
+                binding.identity, int(fallbackAddress), forceRefresh=True,
+            ))
+        return resolvePnp
+    return None
 
 
 ## @brief 构造摄像头可达性探测；探测真的打开一次设备并发图，确认这路相机在位
@@ -957,7 +1055,12 @@ def probeCameraReachability(deviceAddr: str) -> bool:
         except ValueError:
             return False
         with quietImageLibraryLog():
-            capture = imageLibrary.VideoCapture(index, imageLibrary.CAP_DSHOW)
+            backend = getattr(imageLibrary, "CAP_DSHOW", None)
+            capture = (
+                imageLibrary.VideoCapture(index, backend)
+                if backend is not None
+                else imageLibrary.VideoCapture(index)
+            )
         try:
             if not capture.isOpened():
                 return False
@@ -1434,10 +1537,22 @@ def buildRecognitionInputs(config: IConfig, layout: CaptureLayout,
         MODULE_NAME,
         "摄像头稳定绑定: " + bindingSummary(bindings),
     )
+    addressResolvers = [
+        buildCameraAddressResolver(
+            binding, address, identities, imageLibrary,
+            readIdentityProbeMax(identityConfig),
+            readFloat(
+                config, "usb", USB_LOCATION_CACHE_TTL_KEY,
+                default=DEFAULT_USB_LOCATION_CACHE_TTL_SEC,
+            ),
+        )
+        for binding, address in zip(bindings, cameraAddresses)
+    ]
     cameraDevices = buildCameraDevices(
         cameraAddresses, infra.logManager,
         frameWidth=frameWidth, frameHeight=frameHeight,
         frameProfiles=frameProfiles,
+        addressResolvers=addressResolvers,
     )
     cameraStatus = CameraStatusHandle()
     captureTrigger = CaptureTrigger()
@@ -1540,6 +1655,17 @@ def assembleParts(config: IConfig, layout: CaptureLayout,
         ),
         captureMode=layout.captureMode,
         resolvedCaptureMode=layout.resolvedMode,
+        usbLocationCacheTtlSec=readFloat(
+            config, "usb", USB_LOCATION_CACHE_TTL_KEY,
+            default=DEFAULT_USB_LOCATION_CACHE_TTL_SEC,
+        ),
+        cameraProbeIntervalSec=readFloat(
+            config, "usb", CAMERA_PROBE_INTERVAL_KEY,
+            default=DEFAULT_CAMERA_PROBE_INTERVAL_SEC,
+        ),
+        probeReadFrameDuringCapture=flagEnabled(config.get(
+            "usb", PROBE_READ_FRAME_DURING_CAPTURE_KEY, default=False,
+        )),
     )
 
 

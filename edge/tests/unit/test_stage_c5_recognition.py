@@ -17,7 +17,6 @@ from edge.modules.recognition import recognition_utils
 from edge.modules.recognition.recognition_controller import RecognitionController
 from edge.modules.recognition.recognition_stitcher import FrameStitcher
 from edge.modules.recognition.recognition_utils import (
-    ClassItemMap,
     FrameLoader,
     RoiBindMap,
     RoiConfig,
@@ -38,8 +37,6 @@ TEST_MODEL_PATH: str = "model.bin"
 TEST_TIMEOUT_SEC: float = 3.0
 ## @brief 注入的 ROI 配置，区域编号到货位号
 ROI_CONFIG: RoiConfig = {"r1": "A-01-01", "r2": "A-01-02"}
-## @brief 注入的类别映射表
-CLASS_ITEM_MAP: ClassItemMap = {"tool": "wrench"}
 ## @brief 注入的 ROI 绑定表
 ROI_BIND_MAP: RoiBindMap = {"r1": "wrench", "r2": "wrench"}
 ## @brief 注入的 4 个采集目录
@@ -160,7 +157,7 @@ def makeController(
     return RecognitionController(
         engine, TEST_MODEL_PATH,
         saveDirs if saveDirs is not None else list(SAVE_DIRS),
-        sink, logger, ROI_CONFIG, CLASS_ITEM_MAP, ROI_BIND_MAP,
+        sink, logger, ROI_CONFIG, ROI_BIND_MAP,
         inferTimeoutSec,
         timeoutRunner if timeoutRunner is not None else directRunner,
         frameLoader if frameLoader is not None else fixedFrames,
@@ -183,7 +180,7 @@ def test_c5_3_config_fallback_path_is_unavailable() -> None:
     ## 对照表行传空表示降级为按 ROI 配置识别的备用链路
     controller = RecognitionController(
         FakeRecognitionEngine(items), TEST_MODEL_PATH, list(SAVE_DIRS),
-        sink, logger, ROI_CONFIG, CLASS_ITEM_MAP, ROI_BIND_MAP,
+        sink, logger, ROI_CONFIG, ROI_BIND_MAP,
         TEST_TIMEOUT_SEC, directRunner, fixedFrames,
         None, StubStitcher(),
     )
