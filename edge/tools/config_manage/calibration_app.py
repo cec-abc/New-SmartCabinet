@@ -806,12 +806,9 @@ class _PlaceholderProbeCapture:
 
 
 ## @brief 标定软件专用cv2代理：位置绑定探测不真正打开本机摄像头
-#  @details 生产 camera_indices 从1开始，0号是本机摄像头。位置绑定算法
-#           buildUsbLocationIndexMap 用 openable[unconfiguredCount:] 切片，
-#           依赖 openable 从0开始完整枚举（0号作为未配置设备占一个位置）。
-#           因此对低于最小路号的索引返回"占位可打开"句柄：既让0号计入 openable
-#           保持切片正确、绑定结果与原生cv2完全一致，又不真正打开0号、不刷DSHOW警告。
-#           正式打开相机仍走原生cv2，生产共用模块 camera_identity.py 未改动。
+#  @details 保留作为兼容占位；位置绑定已改为读取 DirectShow 真实枚举表
+#           （buildUsbLocationIndexMap 通过 DevicePath 关联 USB 位置），
+#           不再依赖探测打开索引，因此本代理不影响绑定结果。正式打开相机仍走原生cv2。
 class _BindingProbeCv2Proxy:
     def __init__(self, minCameraIndex: int) -> None:
         self._minCameraIndex: int = minCameraIndex

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -36,6 +37,8 @@ IDENTITY_LOCATION_MISSING: str = "location-missing"
 IDENTITY_PNP_MISSING: str = "pnp-missing"
 ## @brief 稳定身份类型：Linux固定设备路径当前缺失
 IDENTITY_PATH_MISSING: str = "path-missing"
+## @brief DirectShow设备枚举工具相对edge根目录的路径
+DSHOW_ENUM_TOOL_REL: str = "tools/dshow_enum/enum_dshow.exe"
 
 
 @dataclass(frozen=True)
@@ -189,10 +192,62 @@ def probeOpenCameraIndexes(imageLibrary: Any, probeMax: int) -> list[int]:
     return result
 
 
-## @brief 按USB位置建立稳定身份到当前DSHOW索引的映射
+## @brief 解析DirectShow枚举工具的一行输出
+#  @param line 形如"DSHOW=1|FicVideo|\\?\usb#vid_...#7&275f9af0&0&0000#{guid}\global"
+#  @return (索引, DevicePath) 或 None
+def _parseDshowEnumLine(line: str) -> tuple[int, str] | None:
+    if not line.startswith("DSHOW="):
+        return None
+    parts = line.strip().split("|")
+    if len(parts) < 3:
+        return None
+    try:
+        index = int(parts[0][len("DSHOW="):])
+    except ValueError:
+        return None
+    return index, parts[2].strip()
+
+
+## @brief 从DirectShow DevicePath提取Windows PnP实例ID
+#  @param devicePath 形如"\\?\usb#vid_2757&pid_1303&mi_00#7&275f9af0&0&0000#{guid}\global"
+#  @return 形如"USB\VID_2757&PID_1303&MI_00\7&275F9AF0&0&0000"，解析失败返回空串
+def _devicePathToPnpInstance(devicePath: str) -> str:
+    parts = devicePath.lower().split("#")
+    if len(parts) < 3 or not parts[0].endswith("usb"):
+        return ""
+    return f"USB\\{parts[1]}\\{parts[2]}".upper()
+
+
+## @brief 读取DirectShow真实枚举的"索引 -> DevicePath"表
+#  @return 索引到DevicePath的映射；工具缺失或执行失败时返回空字典
+def _readDirectShowDevicePaths() -> dict[int, str]:
+    if not _isWindows():
+        return {}
+    toolPath = Path(__file__).resolve().parent.parent / DSHOW_ENUM_TOOL_REL
+    if not toolPath.is_file():
+        return {}
+    try:
+        output = subprocess.check_output(
+            [str(toolPath)], text=True, encoding="utf-8",
+            errors="replace", timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    result: dict[int, str] = {}
+    for line in output.splitlines():
+        parsed = _parseDshowEnumLine(line)
+        if parsed is not None:
+            result[parsed[0]] = parsed[1]
+    return result
+
+
+## @brief 按USB位置建立稳定身份到当前DSHOW索引的真实映射
+#  @details DirectShow枚举顺序与OpenCV CAP_DSHOW索引顺序同源；通过DevicePath内的
+#           PnP实例ID关联注册表LocationInformation，得到"物理USB口 -> 真实索引"。
+#           工具缺失或解析不出时返回空，交给上层标记location-missing，绝不按排序猜测。
 #  @param identities 逻辑路号到稳定身份的映射
-#  @param imageLibrary 图像处理库
-#  @param probeMax 最大探测索引
+#  @param imageLibrary 图像处理库（保留参数以兼容调用方，本映射不再依赖探测打开）
+#  @param probeMax 最大探测索引（保留参数以兼容调用方）
 #  @param forceRefresh 是否强制刷新PnP列表
 #  @return 规范化USB位置到DSHOW索引的映射
 def buildUsbLocationIndexMap(
@@ -209,19 +264,17 @@ def buildUsbLocationIndexMap(
     }
     if not targets:
         return {}
-    ## 同一时点强制刷新PnP设备，统一用allDevices派生后续列表，避免缓存时点错位
     allDevices = _readPnpCameraDevices(forceRefresh=True)
-    configuredDevices = [
-        device for device in allDevices
-        if device.locationInfo.strip().lower() in targets
-    ]
-    unconfiguredCount = len(allDevices) - len(configuredDevices)
-    openable = probeOpenCameraIndexes(imageLibrary, probeMax)
-    productionIndexes = openable[unconfiguredCount:]
-    configuredDevices.sort(key=lambda device: device.locationInfo.strip().lower())
+    locationByInstance = {
+        device.instanceId.strip().upper(): device.locationInfo.strip().lower()
+        for device in allDevices
+    }
     result: dict[str, str] = {}
-    for device, index in zip(configuredDevices, productionIndexes):
-        result[device.locationInfo.strip().lower()] = str(index)
+    for index, devicePath in _readDirectShowDevicePaths().items():
+        instanceId = _devicePathToPnpInstance(devicePath)
+        location = locationByInstance.get(instanceId, "")
+        if location and location in targets:
+            result[location] = str(index)
     return result
 
 
