@@ -7,7 +7,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock
 from time import monotonic
 from typing import Any
 
@@ -26,6 +26,10 @@ LOCATION_ID_PATTERN: re.Pattern[str] = re.compile(r"^\d{4}\.\d{4}\.\d{4}(?:\.\d+
 PNP_CACHE_TTL_SEC: float = 30.0
 ## @brief USB位置快照默认缓存秒数；运行期巡检复用快照，避免高频WMI查询
 DEFAULT_USB_LOCATION_CACHE_TTL_SEC: float = 1.0
+## @brief 枚举探测单索引首帧重试次数；重启瞬间相机起流慢需容忍
+PROBE_FRAME_ATTEMPTS: int = 3
+## @brief 枚举探测首帧重试间隔秒数
+PROBE_FRAME_RETRY_SEC: float = 0.2
 ## @brief 稳定身份类型：USB位置当前缺失
 IDENTITY_LOCATION_MISSING: str = "location-missing"
 ## @brief 稳定身份类型：PnP实例当前缺失
@@ -171,9 +175,13 @@ def probeOpenCameraIndexes(imageLibrary: Any, probeMax: int) -> list[int]:
         try:
             if not capture.isOpened():
                 continue
-            ok, frame = capture.read()
-            if ok and frame is not None:
-                result.append(index)
+            ## 重启瞬间相机起流慢，首帧可能读不出；重试几次再判定该索引不可用
+            for _attempt in range(PROBE_FRAME_ATTEMPTS):
+                ok, frame = capture.read()
+                if ok and frame is not None:
+                    result.append(index)
+                    break
+                Event().wait(PROBE_FRAME_RETRY_SEC)
         except Exception:
             continue
         finally:
@@ -201,12 +209,11 @@ def buildUsbLocationIndexMap(
     }
     if not targets:
         return {}
-    locations = readUsbCameraLocations(forceRefresh, cacheTtlSec)
-    allDevices = _readPnpCameraDevices(forceRefresh=False)
+    ## 同一时点强制刷新PnP设备，统一用allDevices派生后续列表，避免缓存时点错位
+    allDevices = _readPnpCameraDevices(forceRefresh=True)
     configuredDevices = [
         device for device in allDevices
         if device.locationInfo.strip().lower() in targets
-        and device.locationInfo.strip().lower() in locations
     ]
     unconfiguredCount = len(allDevices) - len(configuredDevices)
     openable = probeOpenCameraIndexes(imageLibrary, probeMax)

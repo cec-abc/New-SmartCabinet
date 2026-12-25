@@ -50,9 +50,6 @@ from edge.infra.camera_identity import (
     resolvePnpIdentityToIndex,
 )
 from edge.infra.color_code_constants import WILDCARD_CODE
-from edge.infra.color_ring_config_provider import (
-    loadColorRingRuntimeConfig,
-)
 from edge.infra.config_manager import IniConfigManager
 from edge.infra.log_manager import LogManager
 from edge.interfaces.i_camera import ICameraDevice
@@ -62,7 +59,7 @@ from edge.interfaces.i_logger import ILogger
 from edge.interfaces.i_recognition_engine import IRecognitionEngine
 from edge.interfaces.i_sinks import DecodedSignal, ICaptureSink
 from edge.interfaces.i_socket import ISocket
-from edge.modules.recognition.color_ring_engine import ColorRingEngine
+from edge.modules.recognition.color_band_engine import ColorBandEngine
 from edge.modules.recognition.recognition_controller import RecognitionController
 from edge.modules.tcp.tcp_comm import TcpComm
 from edge.modules.tcp.tcp_control_layer import LINK_UP, TcpControlLayer
@@ -159,20 +156,8 @@ FRAME_HEIGHT_KEY: str = "frame_height"
 FRAME_FOURCC_KEY: str = "frame_fourcc"
 ## @brief 色环三表配置目录配置键
 COLOR_RING_CONFIG_DIR_KEY: str = "color_ring_config_dir"
-## @brief 色环一致率门限配置键：采样多数票一致率与判定位信度共用
-COLOR_RING_CONFIDENCE_KEY: str = "color_ring_confidence"
 ## @brief 色环三表配置目录缺省值
 DEFAULT_COLOR_RING_CONFIG_DIR: str = "./config"
-## @brief 色环一致率门限缺省值，与标定端 RING_VOTE_CONFIDENCE_MIN 一致
-DEFAULT_COLOR_RING_CONFIDENCE: float = 0.6
-## @brief 色环采样内圈比例配置键：避开色环边缘与底色交界
-COLOR_RING_CORE_RATIO_KEY: str = "color_ring_core_ratio"
-## @brief 色环采样内圈比例缺省值
-DEFAULT_COLOR_RING_CORE_RATIO: float = 0.6
-## @brief 色环区域清晰度下限配置键：拉普拉斯方差，0 表示不检查
-COLOR_RING_MIN_SHARPNESS_KEY: str = "color_ring_min_sharpness"
-## @brief 色环区域清晰度下限缺省值：0 表示关闭，须现场实测后填写
-DEFAULT_COLOR_RING_MIN_SHARPNESS: float = 0.0
 ## @brief 映射同步请求帧型（协议原文）
 MAPPING_SYNC_REQ_TYPE: str = "mapping_sync_req"
 ## @brief 映射同步回执帧型（协议原文）
@@ -1611,16 +1596,21 @@ def buildRecognitionInputs(config: IConfig, layout: CaptureLayout,
 #  @return 识别引擎实例
 def buildRecognitionEngine(config: IConfig, infra: Infrastructure,
                            inputs: RecognitionInputs) -> IRecognitionEngine:
-    runtime = loadColorRingRuntimeConfig(config)
-    return ColorRingEngine(
-        configDir=resolveConfigPath(runtime.configDir), logger=infra.logManager,
-        confidenceMin=runtime.confidenceMin,
-        ringCoreRatio=runtime.coreRatio,
-        minSharpness=runtime.minSharpness,
-        validRatioMin=runtime.validRatioMin,
-        sampleRadius=runtime.sampleRadius,
-        fallbackRadius=runtime.fallbackRadius,
-        matchPolicy=runtime.matchPolicy,
+    ## 生产采用ROI色带识别：按唯一ROI识别色环反查mapping，三态输出
+    ## 扫描参数来自[recognition]配置，缺省用引擎默认值
+    scanWindow = readInt(config, "recognition", "color_band_scan_window", 10)
+    scanStep = readInt(config, "recognition", "color_band_scan_step", 2)
+    graySatRatio = readFloat(config, "recognition", "color_band_gray_sat_ratio", 0.80)
+    configDir = str(config.get(
+        "recognition", COLOR_RING_CONFIG_DIR_KEY,
+        default=DEFAULT_COLOR_RING_CONFIG_DIR,
+    ))
+    return ColorBandEngine(
+        configDir=resolveConfigPath(configDir),
+        logger=infra.logManager,
+        scanWindow=scanWindow,
+        scanStep=scanStep,
+        graySatRatio=graySatRatio,
     )
 
 

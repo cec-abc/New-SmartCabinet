@@ -40,7 +40,7 @@ ALERT_TYPES: frozenset[str] = frozenset(
 )
 ## @brief 识别清单条目必须且只允许的字段集合
 ACK_ITEM_FIELDS: frozenset[str] = frozenset(
-    {"position", "tool_id", "confidence", "alert_type"},
+    {"position", "tool_id", "confidence", "alert_type", "detected_tool_id"},
 )
 
 ## @brief 边缘机上报的软件版本号（对齐 app_init.py 的 SOFTWARE_VERSION）
@@ -124,7 +124,7 @@ def _validateAckItem(item: object, positions: set[str]) -> list[str]:
     if not isinstance(item, dict):
         return ["items 元素不是对象"]
     if set(item.keys()) != ACK_ITEM_FIELDS:
-        errors.append(f"items 字段不是恰好 4 个: {sorted(item.keys())}")
+        errors.append(f"items 字段不是恰好 {len(ACK_ITEM_FIELDS)} 个: {sorted(item.keys())}")
     position = item.get("position")
     if not isinstance(position, str) or not position:
         errors.append("position 不是非空字符串")
@@ -140,6 +140,9 @@ def _validateAckItem(item: object, positions: set[str]) -> list[str]:
     toolId = item.get("tool_id")
     if not isinstance(toolId, str):
         errors.append("tool_id 不是字符串")
+    detectedToolId = item.get("detected_tool_id")
+    if not isinstance(detectedToolId, str):
+        errors.append("detected_tool_id 不是字符串")
     if item.get("alert_type") not in ALERT_TYPES:
         errors.append(f"alert_type 非法: {item.get('alert_type')}")
     return errors

@@ -57,7 +57,9 @@ MODE_LISTEN: str = "监听等待连入"
 MODE_CONNECT: str = "主动连接边缘机"
 
 ## @brief 识别清单表格展示字段顺序
-ACK_COLUMN_ORDER: tuple[str, ...] = ("position", "tool_id", "confidence", "alert_type")
+ACK_COLUMN_ORDER: tuple[str, ...] = (
+    "position", "tool_id", "confidence", "alert_type", "detected_tool_id",
+)
 
 
 ## @brief 链路监控主界面

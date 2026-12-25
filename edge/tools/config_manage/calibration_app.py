@@ -71,8 +71,6 @@ GEOMETRY_PATH: Path = OUTPUT_DIR / "geometry.xml"
 COLOR_PALETTE_PATH: Path = OUTPUT_DIR / "color_palette.xml"
 ## @brief 映射表输入路径（启动时读取 position→toolId）
 MAPPING_PATH: Path = OUTPUT_DIR / "mapping.xml"
-## @brief 颜色例外白名单产物路径（生产引擎可选读取）
-COLOR_EXCEPTIONS_PATH: Path = OUTPUT_DIR / "color_ring_exceptions.xml"
 ## @brief 色带ROI定位产物路径；与五点geometry.xml分离，避免互相覆盖
 COLOR_BAND_ROI_PATH: Path = OUTPUT_DIR / "color_band_roi.xml"
 ## @brief 几何默认基准尺寸（geometry.xml 缺失时的占位图尺寸）
@@ -83,8 +81,6 @@ CONFIG_SECTION_PATTERN: re.Pattern[str] = re.compile(r"^\s*\[([^\]]+)\]\s*$")
 
 ## @brief 配置节名：相机参数
 USB_SECTION: str = "usb"
-## @brief 配置节名：标定参数
-CALIBRATION_SECTION: str = "calibration"
 ## @brief 配置键：相机设备索引列表
 CAMERA_INDICES_KEY: str = "camera_indices"
 ## @brief 配置键：全局采集宽度（未配置逐路宽度的回退）
@@ -99,11 +95,6 @@ FRAME_FOURCC_KEY_PREFIX: str = "frame_fourcc_"
 FOCUS_POSITIONS_KEY: str = "focus_positions"
 ## @brief 配置键：逐路变焦位置（逗号分隔逐路值，生产口径）
 ZOOM_POSITIONS_KEY: str = "zoom_positions"
-## @brief 标定参数配置键：圆心写入半径 / 采样半径 / 最小圆心间距 / 标记最小显示半径
-RING_RADIUS_KEY: str = "ring_radius"
-SAMPLE_RADIUS_KEY: str = "sample_radius"
-MIN_RING_DISTANCE_KEY: str = "min_ring_distance"
-MARKER_MIN_RADIUS_KEY: str = "marker_min_radius"
 ## @brief 配置文件编码
 CONFIG_ENCODING: str = "UTF-8"
 ## @brief 采集尺寸上限（与几何 loader 坐标上限对齐）
@@ -121,20 +112,6 @@ CAMERA_MAX: int = 10
 DEFAULT_CAMERA_INDICES: tuple[int, ...] = tuple(range(CAMERA_MIN, CAMERA_MAX + 1))
 ## @brief 下拉框默认选中项下标
 DEFAULT_CAMERA_SELECTION_INDEX: int = 0
-## @brief 每货位色环圆心个数
-RING_COUNT: int = 5
-## @brief 色环编号下限
-RING_INDEX_MIN: int = 1
-## @brief 预期色环编号集合
-EXPECTED_RING_INDICES: tuple[int, ...] = tuple(range(RING_INDEX_MIN, RING_COUNT + 1))
-## @brief 色环圆心预置半径：远端色环只有个位数像素，取最小可用值 1（圆心小、图大）
-RING_RADIUS_DEFAULT: int = 1
-## @brief HSV 中值采样邻域半径：0=单点、1=3x3，取 1 抗噪且仍覆盖小环
-RING_SAMPLE_RADIUS: int = 1
-## @brief 相邻圆心最小间距：远端色环密集，取 2 允许紧挨的两环分别点选
-MIN_RING_DISTANCE: int = 1
-## @brief 缩略后圆心最小显示半径：纯显示，取 1
-MARKER_MIN_RADIUS_DEFAULT: int = 1
 ## @brief 有效 ROI 的最小边长
 MIN_ROI_SIZE: int = 10
 ## @brief ROI色带辅助识别细框ROI最小边长；允许只框很窄的一条色带
@@ -382,59 +359,6 @@ CENTER_REFINE_SEARCH_RADIUS: int = 2
 CENTER_REFINE_WINDOW_SIZE: int = 5
 ## @brief 圆心微调最小增益；不超过该增益时不移动，避免噪声拖动圆心
 CENTER_REFINE_MIN_GAIN: int = 2
-## @brief 白名单采集目标时长秒数
-WHITELIST_CAPTURE_SEC: float = 5.0
-## @brief 界面可设置的白名单采集时长范围
-WHITELIST_CAPTURE_SEC_MIN: int = 5
-WHITELIST_CAPTURE_SEC_MAX: int = 300
-## @brief 按采集时长估算最大帧数时使用的帧率上限
-WHITELIST_MAX_FPS: int = 60
-## @brief 白名单最少采集帧数；未达到则不生成规则
-WHITELIST_MIN_FRAMES: int = 30
-## @brief 默认最大帧数；界面设置时长后按60fps上限动态计算
-WHITELIST_MAX_FRAMES: int = 300
-## @brief 白名单采集分片调度间隔；让Tk主线程持续处理界面事件
-WHITELIST_CAPTURE_SLICE_MS: int = 1
-## @brief 生成规则所需的最少抖动样本数；允许单帧候选以便迭代到全帧通过
-WHITELIST_MIN_MISMATCH_SAMPLES: int = 1
-## @brief 单环最多生成的白名单规则数，防止碎片规则过多
-WHITELIST_MAX_RULES_PER_RING: int = 3
-## @brief 明显过曝白底阈值：高V低S样本不进入白名单
-WHITELIST_OVEREXPOSED_V_MIN: int = 245
-## @brief 明显过曝白底阈值：S低于该值视为白底/反光
-WHITELIST_OVEREXPOSED_S_MAX: int = 45
-## @brief 明显欠曝阈值：V低于该值不进入白名单
-WHITELIST_UNDEREXPOSED_V_MAX: int = 30
-## @brief 白名单H边界外扩量
-WHITELIST_H_MARGIN: int = 2
-## @brief 白名单S边界外扩量
-WHITELIST_S_MARGIN: int = 5
-## @brief 白名单V边界外扩量
-WHITELIST_V_MARGIN: int = 5
-## @brief 单帧候选的H边界外扩量
-WHITELIST_TIGHT_H_MARGIN: int = 1
-## @brief 单帧候选的S边界外扩量
-WHITELIST_TIGHT_S_MARGIN: int = 2
-## @brief 单帧候选的V边界外扩量
-WHITELIST_TIGHT_V_MARGIN: int = 2
-## @brief 少量帧候选的H边界外扩量
-WHITELIST_MEDIUM_H_MARGIN: int = 1
-## @brief 少量帧候选的S边界外扩量
-WHITELIST_MEDIUM_S_MARGIN: int = 3
-## @brief 少量帧候选的V边界外扩量
-WHITELIST_MEDIUM_V_MARGIN: int = 3
-## @brief 白名单H最大允许宽度，超限说明采样噪声过大
-WHITELIST_H_MAX_SPAN: int = 12
-## @brief 白名单S最大允许宽度
-WHITELIST_S_MAX_SPAN: int = 40
-## @brief 白名单V最大允许宽度
-WHITELIST_V_MAX_SPAN: int = 50
-## @brief 红色环形分段阈值，低于该值为H低端，高于该值为H高端
-WHITELIST_RED_WRAP_SPLIT: int = 90
-## @brief 白名单XML根节点名
-XML_EXCEPTIONS_ROOT: str = "colorRingExceptions"
-## @brief 白名单XML规则节点名
-XML_EXCEPTION_RULE_NODE: str = "rule"
 ## @brief XML 编码
 XML_ENCODING: str = "UTF-8"
 ## @brief XML 缩进
@@ -457,10 +381,6 @@ XML_CAMERA_NODE: str = "camera"
 XML_POSITION_NODE: str = "position"
 ## @brief 几何 roi 节点名
 XML_ROI_NODE: str = "roi"
-## @brief 几何 rings 节点名
-XML_RINGS_NODE: str = "rings"
-## @brief 几何 ring 节点名
-XML_RING_NODE: str = "ring"
 ## @brief 几何 ring 期望色号属性名（e1 ring_geometry_loader 约定）
 XML_COLOR_INDEX_ATTR: str = "color_Index"
 ## @brief 颜色节点名
@@ -537,20 +457,6 @@ class ColorEntry:
     ## @brief 是否已完成标定（未标定条目不参与冲突自检）
     isConfigured: bool = False
 
-    ## @brief 判断是否为保留颜色码
-    #  @return True 表示 10 号 reserved
-    @property
-    def isReserved(self) -> bool:
-        return self.code == RESERVED_COLOR_CODE
-
-
-## @brief 判断 HSV 采样值是否落在颜色条目的闭区间内
-#  @param hsv 采样值（H, S, V）
-#  @param entry 颜色条目
-#  @return True 表示命中区间；未标定或 reserved 返回 False
-
-
-
 
 ## @brief 圆盘内内圈逐像素识别色号并等权投票，含有效像素占比门限
 #  @details 调用共享 sampleRingColor 的 display_stable 策略：只取内圈圆盘像素避开色带边缘混色；
@@ -605,23 +511,6 @@ def recognizeColorAt(
     return winner
 
 
-## @brief 单个色环圆心
-@dataclass
-class RingPoint:
-    ## @brief 色环编号（1~5）
-    index: int
-    ## @brief 圆心 X（单路原图像素）
-    cx: int
-    ## @brief 圆心 Y（单路原图像素）
-    cy: int
-    ## @brief 采样/写入半径（来自 config.ini 的 ring_radius）
-    radius: int
-    ## @brief 该环期望色号（0~5，255 为不判断位），写入 geometry.xml 的 color_Index
-    colorCode: int
-    ## @brief 点选时的 HSV 采样值；用于校验是否落在期望色号区间内
-    suggestedHsv: tuple[int, int, int] | None = None
-
-
 ## @brief 一个货位的完整标定记录
 @dataclass
 class CalibrationRow:
@@ -633,8 +522,6 @@ class CalibrationRow:
     position: str
     ## @brief ROI 四角点（单路原图像素）
     roi: tuple[int, int, int, int]
-    ## @brief 5 个色环圆心
-    rings: list[RingPoint]
     ## @brief 参考图宽
     referenceWidth: int
     ## @brief 参考图高
@@ -669,19 +556,6 @@ class CameraSettings:
     frameHeight: int
     ## @brief 逐路镜头配置，键为路号 1~10
     profiles: dict[int, CameraProfile]
-
-
-## @brief 标定参数：圆心半径、采样半径、最小圆心间距、标记最小显示半径
-@dataclass
-class CalibrationSettings:
-    ## @brief 写入 geometry.xml 的圆心半径
-    ringRadius: int = RING_RADIUS_DEFAULT
-    ## @brief HSV 中值采样邻域半径
-    sampleRadius: int = RING_SAMPLE_RADIUS
-    ## @brief 相邻圆心最小间距
-    minRingDistance: int = MIN_RING_DISTANCE
-    ## @brief 圆心标记最小显示半径
-    markerMinRadius: int = MARKER_MIN_RADIUS_DEFAULT
 
 
 ## @brief 货位清单条目：货位号、工具编号、所属相机路号
@@ -1263,6 +1137,30 @@ def loadColorBandRoiLocations(path: Path) -> dict[tuple[str, int], tuple[int, in
     return locations
 
 
+## @brief 读取色带ROI各库位的标定标志，供保存时保留原有标定位
+#  @param path 色带ROI定位路径
+#  @return key为(货位,相机路号)，value为是否已标定；缺属性或非法值按未标定处理
+def loadColorBandRoiCalibrationFlags(path: Path) -> dict[tuple[str, int], bool]:
+    flags: dict[tuple[str, int], bool] = {}
+    if not path.exists():
+        return flags
+    try:
+        root = ET.parse(path).getroot()
+    except (OSError, ET.ParseError):
+        return flags
+    for cameraNode in root.iter(XML_CAMERA_NODE):
+        cameraIndex = parseFiniteInt(
+            cameraNode.get("cameraIndex", ""), NUMERIC_MIN, CAMERA_MIN, CAMERA_MAX,
+        )
+        for positionNode in cameraNode.iter(XML_POSITION_NODE):
+            position = positionNode.get("id", "").strip()
+            if not position:
+                continue
+            raw = positionNode.get("isCalibration", "").strip().lower()
+            flags[(position, cameraIndex)] = raw in ("1", "true", "yes")
+    return flags
+
+
 ## @brief 读取色带ROI定位的参考分辨率；文件缺失或非法返回None
 #  @param path 色带ROI定位路径
 #  @return (参考宽, 参考高)；无法读取时为None
@@ -1308,11 +1206,13 @@ def scaleRoiToFrame(
 #  @param locations 色带ROI定位字典
 #  @param referenceWidth 参考图宽
 #  @param referenceHeight 参考图高
+#  @param calibrationFlags 各库位标定标志；缺省时全部按未标定处理
 #  @return ElementTree根节点
 def buildColorBandRoiXml(
     locations: dict[tuple[str, int], tuple[int, int, int, int]],
     referenceWidth: int,
     referenceHeight: int,
+    calibrationFlags: dict[tuple[str, int], bool] | None = None,
 ) -> ET.Element:
     root = ET.Element(XML_COLOR_BAND_ROI_ROOT, {
         "version": XML_VERSION,
@@ -1322,6 +1222,7 @@ def buildColorBandRoiXml(
     grouped: dict[int, list[tuple[str, tuple[int, int, int, int]]]] = defaultdict(list)
     for (position, cameraIndex), roi in locations.items():
         grouped[cameraIndex].append((position, roi))
+    flags = calibrationFlags or {}
     for cameraIndex in sorted(grouped):
         cameraNode = ET.SubElement(root, XML_CAMERA_NODE, {
             "workerId": str(cameraIndex),
@@ -1330,7 +1231,7 @@ def buildColorBandRoiXml(
         for position, roi in sorted(grouped[cameraIndex]):
             positionNode = ET.SubElement(cameraNode, XML_POSITION_NODE, {
                 "id": position,
-                "isCalibration": "1",
+                "isCalibration": "1" if flags.get((position, cameraIndex), False) else "0",
             })
             x1, y1, x2, y2 = roi
             ET.SubElement(positionNode, XML_ROI_NODE, {
@@ -1345,6 +1246,7 @@ def buildColorBandRoiXml(
 #  @param locations 色带ROI定位字典
 #  @param referenceWidth 参考图宽
 #  @param referenceHeight 参考图高
+#  @param calibrationFlags 各库位标定标志；缺省时全部按未标定处理
 ## @brief 写出格式化 XML 文件
 #  @param root ElementTree 根节点
 #  @param path 目标路径
@@ -1361,8 +1263,11 @@ def writeColorBandRoiLocations(
     locations: dict[tuple[str, int], tuple[int, int, int, int]],
     referenceWidth: int,
     referenceHeight: int,
+    calibrationFlags: dict[tuple[str, int], bool] | None = None,
 ) -> None:
-    root = buildColorBandRoiXml(locations, referenceWidth, referenceHeight)
+    root = buildColorBandRoiXml(
+        locations, referenceWidth, referenceHeight, calibrationFlags,
+    )
     tempPath = path.with_suffix(path.suffix + ".tmp")
     try:
         writeXmlFile(root, tempPath)
@@ -1457,13 +1362,6 @@ class CalibrationApp(tk.Tk):
         self._cameraProfiles: dict[int, CameraProfile] = dict(
             self._cameraSettings.profiles
         )
-        ## 标定参数按远端小色环预置固定值，不读 config.ini 旧值；界面只读展示
-        self._calibrationSettings: CalibrationSettings = CalibrationSettings(
-            ringRadius=RING_RADIUS_DEFAULT,
-            sampleRadius=RING_SAMPLE_RADIUS,
-            minRingDistance=MIN_RING_DISTANCE,
-            markerMinRadius=MARKER_MIN_RADIUS_DEFAULT,
-        )
         self._capture: Any | None = None
         self._emptyFrameCount: int = 0
         ## @brief 相机重开/切档位期间为True，阻止_updateFrame并发读半初始化句柄
@@ -1475,8 +1373,6 @@ class CalibrationApp(tk.Tk):
         self._displayScale: float = DISPLAY_SCALE_MAX
         self._canvasViewportWidth: int = MAX_DISPLAY_WIDTH
         self._canvasViewportHeight: int = MAX_DISPLAY_HEIGHT
-        self._displayWidth: int = MAX_DISPLAY_WIDTH
-        self._displayHeight: int = MAX_DISPLAY_HEIGHT
         ## @brief 当前显示源图尺寸（全图态=原图，放大态=ROI 裁剪图）
         self._viewWidth: int = DEFAULT_REFERENCE_WIDTH
         self._viewHeight: int = DEFAULT_REFERENCE_HEIGHT
@@ -1487,25 +1383,17 @@ class CalibrationApp(tk.Tk):
         ## @brief 放大态 ROI 左上角原图坐标（坐标反算原点）
         self._roiZoomOrigin: tuple[int, int] = (NUMERIC_MIN, NUMERIC_MIN)
         ## @brief 进入放大态时 ROI 填满画布的基准比例
-        self._roiZoomScale: float = DISPLAY_SCALE_MAX
         ## @brief 细框ROI模式：放大后允许重新拖一个很窄的ROI用于色带识别
         self._roiFineEditMode: bool = False
-        ## @brief 最近一次ROI色带识别耗时，单位毫秒
-        self._roiBandElapsedMs: float = 0.0
         self._referenceWidth: int = DEFAULT_REFERENCE_WIDTH
         self._referenceHeight: int = DEFAULT_REFERENCE_HEIGHT
         self._roi: tuple[int, int, int, int] | None = None
-        self._rings: list[RingPoint] = []
         self._dragStart: tuple[int, int] | None = None
         self._dragCurrent: tuple[int, int] | None = None
-        self._lastRingPoint: tuple[int, int] | None = None
-        self._calibrationRows: list[CalibrationRow] = []
         self._positionEntries: list[PositionEntry] = []
-        self._selectedRowPosition: str | None = None
         ## @brief ROI色带辅助识别结果；只用于显示
         self._roiBandResult: ColorBandRoiResult | None = None
         ## @brief 货位号到 mapping.xml 五位色号元组的映射，是标定色号的唯一来源
-        self._mappingColorCodes: dict[str, tuple[int, ...]] = {}
         self._mappingItemsByPosition: dict[str, MappingItem] = {}
         ## @brief 同group的可互换工具集合；货位清单据此显示多个工具ID与多套颜色
         self._mappingGroups: dict[str, tuple[MappingItem, ...]] = {}
@@ -1524,12 +1412,10 @@ class CalibrationApp(tk.Tk):
         )
         self._summaryVar: tk.StringVar = tk.StringVar(value=f"{SUMMARY_PREFIX}：读取中…")
         self._lensVisible: bool = False
-        self._positionVar: tk.StringVar = tk.StringVar(value=DEFAULT_POSITION)
         self._lensWidthVar: tk.StringVar = tk.StringVar(value=str(NUMERIC_MIN))
         self._lensHeightVar: tk.StringVar = tk.StringVar(value=str(NUMERIC_MIN))
         self._lensFocusVar: tk.StringVar = tk.StringVar(value=str(FOCUS_POSITION_MIN))
         self._lensZoomVar: tk.StringVar = tk.StringVar(value=str(ZOOM_POSITION_MIN))
-        self._lensFourccVar: tk.StringVar = tk.StringVar(value=FOURCC_DEFAULT)
         self.title(f"色环标定软件 e3（只读 {configPath.name}）")
         self.geometry(f"{WINDOW_WIDTH}x{WINDOW_HEIGHT}")
         try:
@@ -1577,12 +1463,7 @@ class CalibrationApp(tk.Tk):
             total = len(MappingLoader().load(str(MAPPING_PATH)).items)
         except (EdgeError, OSError, ET.ParseError):
             pass
-        calibrated = sum(1 for row in self._calibrationRows if row.isCalibration)
-        skeleton = sum(1 for row in self._calibrationRows if not row.isCalibration)
-        countText = (
-            f"已标定 {calibrated} 条 / 骨架 {skeleton} 条 / 清单 {total} 条"
-            if total else f"已标定 {calibrated} 条 / 骨架 {skeleton} 条 / 清单读取失败"
-        )
+        countText = f"清单 {total} 条" if total else "清单读取失败"
         self._summaryVar.set(
             f"{SUMMARY_PREFIX}：{MAPPING_PATH} | {countText} | "
             "色号来源：mapping.xml（自动带入）"
@@ -1882,7 +1763,6 @@ class CalibrationApp(tk.Tk):
         position: str | None = self._selectedPositionId()
         if position is None:
             return
-        self._positionVar.set(position)
         self._showSavedRoi(position)
         self._drawOverlay()
 
@@ -2048,8 +1928,6 @@ class CalibrationApp(tk.Tk):
         if not self._requireOpenCameraForEdit("细框ROI"):
             return
         self._roiFineEditMode = True
-        self._rings.clear()
-        self._lastRingPoint = None
         self._dragStart = None
         self._dragCurrent = None
         self._clearRoiBandResult()
@@ -2066,8 +1944,6 @@ class CalibrationApp(tk.Tk):
         if self._roi is None:
             self._setStatus("请先粗框一个ROI，再点『放大细框ROI』")
             return
-        self._rings.clear()
-        self._lastRingPoint = None
         self._dragStart = None
         self._dragCurrent = None
         self._clearRoiBandResult()
@@ -2102,12 +1978,16 @@ class CalibrationApp(tk.Tk):
             self._cameraCombo.get(), CAMERA_MIN, CAMERA_MIN, CAMERA_MAX,
         )
         locations = loadColorBandRoiLocations(COLOR_BAND_ROI_PATH)
+        calibrationFlags = loadColorBandRoiCalibrationFlags(COLOR_BAND_ROI_PATH)
         locations[(position, cameraIndex)] = self._roi
+        ## 仅把当前选中的库位置为已标定，其余库位保留原有标志
+        calibrationFlags[(position, cameraIndex)] = True
         referenceWidth = int(self._currentFrame.shape[ARRAY_SECOND_INDEX])
         referenceHeight = int(self._currentFrame.shape[ARRAY_FIRST_INDEX])
         try:
             writeColorBandRoiLocations(
                 COLOR_BAND_ROI_PATH, locations, referenceWidth, referenceHeight,
+                calibrationFlags,
             )
         except OSError as error:
             self._setStatus(f"保存ROI定位失败：{error}")
@@ -2145,8 +2025,8 @@ class CalibrationApp(tk.Tk):
             mappingItems,
             config=config,
         )
-        self._roiBandElapsedMs = (monotonic() - startedAt) * MILLISECONDS_PER_SECOND
-        elapsedText = f"耗时：{self._roiBandElapsedMs:.1f} ms"
+        elapsedMs = (monotonic() - startedAt) * MILLISECONDS_PER_SECOND
+        elapsedText = f"耗时：{elapsedMs:.1f} ms"
         elapsedVar: tk.StringVar | None = self.__dict__.get("_roiBandElapsedVar")
         if elapsedVar is not None:
             elapsedVar.set(elapsedText)
@@ -2410,14 +2290,12 @@ class CalibrationApp(tk.Tk):
             scale = DISPLAY_SCALE_MAX
         self._roiZoomActive = True
         self._roiZoomOrigin = (x1, y1)
-        self._roiZoomScale = scale
         self._displayScale = scale
         self._canvas.xview_moveto(SCROLL_MIN)
         self._canvas.yview_moveto(SCROLL_MIN)
         self._renderFrameOnCanvas(frame)
         self._setStatus(
             f"已进入 ROI 局部放大标点（{roiWidth}x{roiHeight}，"
-            f"基准 {scale:.2f}×）；点选 5 个圆心后点『返回全图』"
         )
 
     ## @brief 退出 ROI 放大态并恢复全图显示
@@ -2428,7 +2306,6 @@ class CalibrationApp(tk.Tk):
         self._roiZoomActive = False
         self._roiFineEditMode = False
         self._roiZoomOrigin = (NUMERIC_MIN, NUMERIC_MIN)
-        self._roiZoomScale = DISPLAY_SCALE_MAX
         self._displaySourceImage = None
         self._canvas.xview_moveto(SCROLL_MIN)
         self._canvas.yview_moveto(SCROLL_MIN)
@@ -2511,8 +2388,6 @@ class CalibrationApp(tk.Tk):
             scrollregion=(NUMERIC_MIN, NUMERIC_MIN, displayWidth, displayHeight)
         )
         self._photoImage = photo
-        self._displayWidth = displayWidth
-        self._displayHeight = displayHeight
         self._canvas.delete(CANVAS_IMAGE_TAG)
         self._canvas.create_image(
             NUMERIC_MIN,
@@ -2708,7 +2583,7 @@ class CalibrationApp(tk.Tk):
         self._dragCurrent = self._canvasToImage(event.x, event.y)
         self._drawOverlay()
 
-    ## @brief 左键松开：提交 ROI 并进入 ROI 局部放大态，由人工逐次点选 5 个圆心
+    ## @brief 左键松开：提交 ROI 并进入 ROI 局部放大细修态
     #  @param event 画布鼠标事件
     def _onMouseUp(self, event: tk.Event[tk.Canvas]) -> None:
         if self._capture is None or self._dragStart is None:
@@ -2726,8 +2601,6 @@ class CalibrationApp(tk.Tk):
             self._drawOverlay()
             return
         self._roi = (x1, y1, x2, y2)
-        self._rings.clear()
-        self._lastRingPoint = None
         self._clearRoiBandResult()
         self._enterRoiZoom(self._roi)
         self._roiFineEditMode = True
@@ -2750,11 +2623,8 @@ class CalibrationApp(tk.Tk):
         # 换货位/换帧序列，清空实际色缓存避免串味
         self._exitRoiZoom(redraw=False)
         self._roi = None
-        self._rings.clear()
         self._dragStart = None
         self._dragCurrent = None
-        self._lastRingPoint = None
-        self._selectedRowPosition = None
         self._roiFineEditMode = False
         self._clearRoiBandResult()
         if self._currentFrame is None:
@@ -2805,9 +2675,6 @@ class CalibrationApp(tk.Tk):
             mappingItems = MappingLoader().load(str(MAPPING_PATH)).items
         except EdgeError as error:
             self._setStatus(f"映射表读取失败：{error}")
-        self._mappingColorCodes = {
-            item.position: item.colorCodes for item in mappingItems
-        }
         self._mappingItemsByPosition = {
             item.position: item for item in mappingItems
         }
@@ -3050,18 +2917,6 @@ class CalibrationApp(tk.Tk):
         updates[f"{USB_SECTION}.{ZOOM_POSITIONS_KEY}"] = ",".join(
             f"{self._cameraProfiles[index].zoomPosition:.1f}"
             for index in range(CAMERA_MIN, CAMERA_MAX + 1)
-        )
-        updates[f"{CALIBRATION_SECTION}.{RING_RADIUS_KEY}"] = str(
-            self._calibrationSettings.ringRadius
-        )
-        updates[f"{CALIBRATION_SECTION}.{SAMPLE_RADIUS_KEY}"] = str(
-            self._calibrationSettings.sampleRadius
-        )
-        updates[f"{CALIBRATION_SECTION}.{MIN_RING_DISTANCE_KEY}"] = str(
-            self._calibrationSettings.minRingDistance
-        )
-        updates[f"{CALIBRATION_SECTION}.{MARKER_MIN_RADIUS_KEY}"] = str(
-            self._calibrationSettings.markerMinRadius
         )
         try:
             writeConfigValues(self._configPath, updates)

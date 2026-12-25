@@ -9,6 +9,11 @@ from dataclasses import dataclass, field, replace
 from statistics import median
 from typing import Any
 
+try:
+    import numpy as np
+except ImportError:
+    np = None  # type: ignore[assignment]
+
 ## @file edge/modules/recognition/color_band_roi.py
 ## @brief 可移植的ROI色带识别核心：灰色隔断优先，在隔断之间提取五色序列
 ## @author 袁燕
@@ -19,8 +24,6 @@ DEFAULT_SCAN_WINDOW: int = 10
 DEFAULT_SCAN_STEP: int = 2
 ## @brief 默认最小色段宽度：过滤短过渡噪声
 DEFAULT_MIN_RUN_LEN: int = 5
-## @brief 默认高光上限：V超过该值降权但不直接丢弃
-DEFAULT_HIGH_V: int = 230
 ## @brief 默认暗点阈值：V低于该值视为无效像素
 DEFAULT_LOW_V: int = 55
 ## @brief 默认低饱和阈值：S低于该值视为无颜色信息
@@ -55,6 +58,10 @@ DEFAULT_GRAY_SAT_HARD_MAX: int = 24
 DEFAULT_GRAY_SAT_SOFT_MAX: int = 40
 ## @brief 灰色软判据的亮度比例
 DEFAULT_GRAY_V_SOFT_RATIO: float = 0.85
+## @brief 白光反光剔除的亮度下限：金属高光往往过亮且冲淡颜色
+DEFAULT_SPECULAR_V_MIN: int = 235
+## @brief 白光反光剔除的饱和度上限：只剔近乎纯白的高光，保留过曝彩色色环
+DEFAULT_SPECULAR_S_MAX: int = 20
 ## @brief 红色H绕回下界
 RED_WRAP_H_MIN: int = 165
 
@@ -68,6 +75,8 @@ FALLBACK_H_RANGES: tuple[tuple[int, int, int], ...] = (
 )
 
 WILDCARD_CODE: int = 255
+## @brief 向量化排序时填补无效像素的哨兵，大于uint8通道上限255
+INVALID_HSV_SENTINEL: int = 256
 FORWARD_DIRECTION: str = '正序'
 REVERSE_DIRECTION: str = '逆序'
 
@@ -83,7 +92,6 @@ class ColorBandRoiConfig:
     scanWindow: int = DEFAULT_SCAN_WINDOW
     scanStep: int = DEFAULT_SCAN_STEP
     minRunLen: int = DEFAULT_MIN_RUN_LEN
-    highV: int = DEFAULT_HIGH_V
     lowV: int = DEFAULT_LOW_V
     lowS: int = DEFAULT_LOW_S
     maxRingWidthPx: int = DEFAULT_MAX_RING_WIDTH_PX
@@ -101,6 +109,8 @@ class ColorBandRoiConfig:
     graySatHardMax: int = DEFAULT_GRAY_SAT_HARD_MAX
     graySatSoftMax: int = DEFAULT_GRAY_SAT_SOFT_MAX
     grayVSoftRatio: float = DEFAULT_GRAY_V_SOFT_RATIO
+    specularVMin: int = DEFAULT_SPECULAR_V_MIN
+    specularSMax: int = DEFAULT_SPECULAR_S_MAX
 
     def normalized(self) -> ColorBandRoiConfig:
         """返回夹取到合法范围后的配置副本。"""
@@ -111,7 +121,6 @@ class ColorBandRoiConfig:
             minRunLen=max(1, int(self.minRunLen)),
             lowS=max(0, int(self.lowS)),
             lowV=max(0, int(self.lowV)),
-            highV=min(255, max(self.lowV + 1, int(self.highV))),
             maxRingWidthPx=max(1, int(self.maxRingWidthPx)),
             bodyRatio=float(_clamp(self.bodyRatio, 0.0, 1.0)),
             lowConfidence=float(_clamp(self.lowConfidence, 0.0, 1.0)),
@@ -127,6 +136,8 @@ class ColorBandRoiConfig:
             graySatHardMax=max(0, int(self.graySatHardMax)),
             graySatSoftMax=max(0, int(self.graySatSoftMax)),
             grayVSoftRatio=float(_clamp(self.grayVSoftRatio, 0.0, 1.0)),
+            specularVMin=max(0, int(self.specularVMin)),
+            specularSMax=max(0, int(self.specularSMax)),
         )
 
 
@@ -204,7 +215,7 @@ class ColorBandRoiResult:
     config: ColorBandRoiConfig = field(default_factory=ColorBandRoiConfig)
 
 
-def _entryHRange(entry: Any, code: int) -> tuple[int, int] | None:
+def _entryHRange(entry: Any) -> tuple[int, int] | None:
     hMin = getattr(entry, 'hMin', None)
     hMax = getattr(entry, 'hMax', None)
     if hMin is None or hMax is None:
@@ -221,7 +232,7 @@ def classifyHue(hue: int, entries: Mapping[int, Any]) -> int | None:
         return 0
     for code in range(6):
         entry = entries.get(code)
-        colorRange = _entryHRange(entry, code) if entry is not None else None
+        colorRange = _entryHRange(entry) if entry is not None else None
         if colorRange is not None and colorRange[0] <= value <= colorRange[1]:
             return code
     for low, high, code in FALLBACK_H_RANGES:
@@ -272,14 +283,6 @@ def _collectScanWindows(crossStart: int, crossEnd: int,
     return windows or [(crossStart, crossEnd)]
 
 
-def _scoreWindow(pixels: Sequence[Any], total: int) -> float:
-    if not pixels or total <= 0:
-        return 0.0
-    coverage = len(pixels) / total
-    meanSaturation = sum(int(pixel[1]) for pixel in pixels) / len(pixels)
-    return coverage * (0.4 + 0.6 * min(1.0, meanSaturation / 80.0))
-
-
 def _quickMedianInt(values: list[int]) -> int:
     """小样本中位数：一次排序取中点，等价于 statistics.median(int)。"""
     ordered = sorted(values)
@@ -302,11 +305,12 @@ def _sampleAt(hsvFrame: Any, position: int,
         hValues: list[int] = []
         sValues: list[int] = []
         vValues: list[int] = []
-        for pixel in patch:
-            saturation = int(pixel[1])
-            value = int(pixel[2])
-            if saturation > cfg.lowS and value > cfg.lowV:
-                hValues.append(int(pixel[0]))
+        ## 一次性转Python列表，避免逐像素numpy标量装箱（实测快2.7倍且等价）
+        for hue, saturation, value in patch.tolist():
+            ## 剔除金属反光造成的过亮低饱和高光点，保留正常高饱和色环
+            if (saturation > cfg.lowS and value > cfg.lowV
+                    and not (value >= cfg.specularVMin and saturation <= cfg.specularSMax)):
+                hValues.append(hue)
                 sValues.append(saturation)
                 vValues.append(value)
         count = len(hValues)
@@ -333,6 +337,86 @@ def _sampleAt(hsvFrame: Any, position: int,
         value=medianHsv[2], position=position, confidence=confidence,
         rect=(0, 0, 0, 0),
     )
+
+
+def _quickMedianVec(sortedArr: Any, count: Any, nCols: int) -> Any:
+    """对每列已升序的有效值求中位整数，与 _quickMedianInt 等价。"""
+    cols = np.arange(nCols)
+    lower = sortedArr[np.maximum((count - 1) // 2, 0), cols]
+    upper = sortedArr[count // 2, cols]
+    return np.round((lower + upper) / 2.0).astype(np.int32)
+
+
+def _sampleAtBatch(
+    hsvFrame: Any,
+    axisStart: int, axisEnd: int,
+    crossStart: int, crossEnd: int,
+    horizontal: bool,
+    scanWindows: Sequence[tuple[int, int]],
+    cfg: ColorBandRoiConfig,
+) -> list[ColorSample]:
+    """一次向量化算出ROI沿轴所有扫描列的中位HSV与置信度，判据与 _sampleAt 完全一致。"""
+    positions = list(range(axisStart, axisEnd + 1, cfg.scanStep))
+    nCols = len(positions)
+    if horizontal:
+        blockAll = hsvFrame[crossStart:crossEnd + 1, axisStart:axisEnd + 1:cfg.scanStep]
+    else:
+        blockAll = hsvFrame[
+            axisStart:axisEnd + 1:cfg.scanStep, crossStart:crossEnd + 1
+        ].transpose(1, 0, 2)
+    bestScore = np.full(nCols, -1.0)
+    bestH = np.zeros(nCols, np.int32)
+    bestS = np.zeros(nCols, np.int32)
+    bestV = np.zeros(nCols, np.int32)
+    bestConf = np.zeros(nCols, np.float64)
+    bestCount = np.zeros(nCols, np.int32)
+    for low, high in scanWindows:
+        lo, hi = low - crossStart, high - crossStart + 1
+        block = blockAll[lo:hi]
+        winSize = hi - lo
+        hue = block[:, :, 0].astype(np.int32)
+        sat = block[:, :, 1].astype(np.int32)
+        val = block[:, :, 2].astype(np.int32)
+        specular = (val >= cfg.specularVMin) & (sat <= cfg.specularSMax)
+        mask = (sat > cfg.lowS) & (val > cfg.lowV) & ~specular
+        count = mask.sum(axis=0)
+        hSort = np.where(mask, hue, INVALID_HSV_SENTINEL).astype(np.int32)
+        hSort.sort(axis=0)
+        sSort = np.where(mask, sat, INVALID_HSV_SENTINEL).astype(np.int32)
+        sSort.sort(axis=0)
+        vSort = np.where(mask, val, INVALID_HSV_SENTINEL).astype(np.int32)
+        vSort.sort(axis=0)
+        medH = _quickMedianVec(hSort, count, nCols)
+        medS = _quickMedianVec(sSort, count, nCols)
+        medV = _quickMedianVec(vSort, count, nCols)
+        sumS = (sat * mask).sum(axis=0)
+        safeCount = np.maximum(count, 1)
+        score = (count / winSize) * (0.4 + 0.6 * np.minimum(1.0, (sumS / safeCount) / 80.0))
+        coverage = np.minimum(1.0, count / winSize)
+        sScore = np.clip((medS - cfg.lowS) / 35.0, 0.0, 1.0)
+        vScore = np.where(
+            medV > 250, 0.35,
+            np.where(medV > 205, np.maximum(0.35, (255 - medV) / 50.0), 1.0),
+        )
+        conf = np.clip((0.25 + 0.75 * np.minimum(sScore, vScore)) * coverage, 0.0, 1.0)
+        better = (count > 0) & (score > bestScore)
+        bestScore = np.where(better, score, bestScore)
+        bestH = np.where(better, medH, bestH)
+        bestS = np.where(better, medS, bestS)
+        bestV = np.where(better, medV, bestV)
+        bestConf = np.where(better, conf, bestConf)
+        bestCount = np.where(better, count, bestCount)
+    samples: list[ColorSample] = []
+    for index, position in enumerate(positions):
+        if bestCount[index] == 0:
+            samples.append(ColorSample(None, 0, 0, 0, position, 0.0, (0, 0, 0, 0)))
+        else:
+            ## 用Python round保留与_pixelConfidence一致的半数边界舍入口径
+            samples.append(ColorSample(
+                None, int(bestH[index]), int(bestS[index]), int(bestV[index]),
+                position, round(float(bestConf[index]), 3), (0, 0, 0, 0),
+            ))
+    return samples
 
 
 def _sampleCode(sample: ColorSample | Any) -> int | None:
@@ -393,8 +477,58 @@ def _mergeRuns(samples: Sequence[ColorSample], step: int,
     return runs
 
 
+def _markRelativeGrayVec(samples: Sequence[ColorSample],
+                         cfg: ColorBandRoiConfig) -> list[ColorSample]:
+    """向量化相对灰判定，判据与 _markRelativeGraySamples 逐样本完全一致。"""
+    from numpy.lib.stride_tricks import sliding_window_view
+    count = len(samples)
+    half = cfg.grayLocalWindow
+    sat = np.array([item.saturation for item in samples], dtype=np.int32)
+    val = np.array([item.value for item in samples], dtype=np.int32)
+    conf = np.array([item.confidence for item in samples], dtype=np.float64)
+    width = 2 * half + 1
+    sPad = np.pad(sat, (half, half), constant_values=0)
+    vPad = np.pad(val, (half, half), constant_values=0)
+    sWin = sliding_window_view(sPad, width)
+    vWin = sliding_window_view(vPad, width)
+    rows = np.arange(count)
+
+    def pct75(window: Any, fallback: Any) -> Any:
+        mask = window > 0
+        valid = mask.sum(axis=1)
+        ordered = np.where(mask, window, INVALID_HSV_SENTINEL).astype(np.int32)
+        ordered.sort(axis=1)
+        index = np.minimum(valid - 1, (valid * 0.75).astype(np.int32))
+        return np.where(valid > 0, ordered[rows, np.maximum(index, 0)], fallback)
+
+    localHighS = pct75(sWin, sat).astype(np.float64)
+    localHighV = pct75(vWin, val).astype(np.float64)
+    threshold = np.maximum(cfg.graySatMin, np.round(localHighS * cfg.graySatRatio))
+    softGray = (sat < cfg.graySatSoftMax) & (val < localHighV * cfg.grayVSoftRatio)
+    satGray = (sat < cfg.graySatHardMax) | (
+        softGray
+        & (localHighS >= cfg.graySatMin + cfg.graySatDropMin)
+        & (localHighS - sat >= cfg.graySatDropMin)
+        & (sat < threshold)
+    )
+    valueGray = (
+        (sat < cfg.graySatMin + cfg.graySatDropMin)
+        & (localHighV >= cfg.lowV + cfg.graySatDropMin)
+        & (val < localHighV * cfg.grayVRatio)
+    )
+    relativeGray = valueGray | (satGray & (val < localHighV * 0.97))
+    gray = (conf <= 0) | (sat < cfg.graySatMin) | relativeGray
+    return [item.withCode(None) if gray[index] else item for index, item in enumerate(samples)]
+
+
 def _markRelativeGraySamples(samples: Sequence[ColorSample],
                              cfg: ColorBandRoiConfig) -> list[ColorSample]:
+    if np is not None and samples:
+        try:
+            return _markRelativeGrayVec(samples, cfg)
+        except ImportError:
+            ## 老版本numpy无sliding_window_view时回退逐样本循环
+            pass
     marked: list[ColorSample] = []
     half = cfg.grayLocalWindow
     for index, sample in enumerate(samples):
@@ -532,13 +666,6 @@ def _markBodyRuns(runs: Sequence[ColorBandRun], axisLength: int,
     return valid, body
 
 
-def _matchCodes(codes: tuple[int, ...], items: Sequence[Any],
-                direction: str, confidence: float) -> tuple[ColorBandCandidate, ...]:
-    """按五色序列匹配mapping；内部先建预索引，避免每窗口重复遍历。"""
-    index = _buildMappingIndex(items)
-    return _matchCodesWithIndex(codes, index, direction, confidence)
-
-
 def _buildMappingIndex(items: Sequence[Any]) -> tuple[
     dict[tuple[int, ...], list[ColorBandCandidate]],
     list[tuple[tuple[int, ...], tuple[int, ...], ColorBandCandidate]],
@@ -639,6 +766,7 @@ def analyzeColorBandRoi(
     minRunLen: int | None = None,
     graySatRatio: float | None = None,
     config: ColorBandRoiConfig | None = None,
+    mappingIndex: Any = None,
 ) -> ColorBandRoiResult:
     """单帧分析长窄ROI。
 
@@ -669,13 +797,22 @@ def analyzeColorBandRoi(
     axisLength = max(1, axisEnd - axisStart)
 
     scanWindows = _collectScanWindows(crossStart, crossEnd, cfg.scanWindow)
+    if np is not None and hasattr(hsvFrame, "shape"):
+        baseSamples = _sampleAtBatch(
+            hsvFrame, axisStart, axisEnd, crossStart, crossEnd,
+            horizontal, scanWindows, cfg,
+        )
+    else:
+        baseSamples = [
+            _sampleAt(hsvFrame, position, scanWindows, horizontal, cfg)
+            for position in range(axisStart, axisEnd + 1, cfg.scanStep)
+        ]
     samples: list[ColorSample] = []
-    for position in range(axisStart, axisEnd + 1, cfg.scanStep):
-        sample = _sampleAt(hsvFrame, position, scanWindows, horizontal, cfg)
+    for sample in baseSamples:
         code = classifyHue(sample.hue, colorEntries) if sample.confidence > 0 else None
         rect = (
-            (position, crossStart, position, crossEnd)
-            if horizontal else (crossStart, position, crossEnd, position)
+            (sample.position, crossStart, sample.position, crossEnd)
+            if horizontal else (crossStart, sample.position, crossEnd, sample.position)
         )
         samples.append(replace(sample, code=code, rect=rect))
 
@@ -685,8 +822,8 @@ def analyzeColorBandRoi(
     separators = _collectSeparatorRuns(cleaned, cfg.scanStep)
     runs = _mergeRuns(cleaned, cfg.scanStep, cfg.minRunLen)
     validRuns, bodyRuns = _markBodyRuns(runs, axisLength, cfg)
-    mappingIndex = _buildMappingIndex(mappingItems)
-    windows = _buildWindows(validRuns, mappingItems, cfg, separators, mappingIndex)
+    index = mappingIndex if mappingIndex is not None else _buildMappingIndex(mappingItems)
+    windows = _buildWindows(validRuns, mappingItems, cfg, separators, index)
 
     allCandidates = [
         candidate for window in windows for candidate in window.candidates

@@ -25,8 +25,11 @@ REQUEST_ID_FIELD: str = "request_id"
 ITEMS_FIELD: str = "items"
 ## @brief 协议条目的货位号键名
 POSITION_FIELD: str = "position"
-## @brief 协议条目的工具编号键名，空串表示该货位没有工具
+## @brief 协议条目的工具编号键名，只放与当前货位mapping匹配的工具号；空串表示未匹配
 TOOL_ID_FIELD: str = "tool_id"
+## @brief 协议条目的识别工具编号键名；放错时若反查到mapping工具，
+#        填该工具号供上位机识别错放成什么
+DETECTED_TOOL_ID_FIELD: str = "detected_tool_id"
 ## @brief 协议条目的置信度键名
 CONFIDENCE_FIELD: str = "confidence"
 ## @brief 协议条目的告警类型键名
@@ -68,14 +71,15 @@ def wireAlertType(alertType: str) -> str:
     return ALERT_MISPLACED
 
 
-## @brief 按协议拼出恰好四个键的识别条目
+## @brief 按协议拼出识别条目（五个键）
 #  @param position 货位号
-#  @param toolId 工具编号，空串表示该货位没有工具
+#  @param toolId 与当前货位mapping匹配的工具编号，空串表示未匹配
 #  @param confidence 置信度，取值0到1
 #  @param alertType 告警类型
-#  @return 协议条目，恰好四个键
+#  @param detectedToolId 放错时色码反查到的工具编号，空串表示未反查到或放对
+#  @return 协议条目，五个键
 def buildAckItem(position: str, toolId: str, confidence: float,
-                 alertType: str) -> AckItem:
+                 alertType: str, detectedToolId: str = "") -> AckItem:
     value = float(confidence) if math.isfinite(confidence) else 0.0
     bounded = min(max(value, CONFIDENCE_MIN), CONFIDENCE_MAX)
     return {
@@ -83,6 +87,7 @@ def buildAckItem(position: str, toolId: str, confidence: float,
         TOOL_ID_FIELD: toolId,
         CONFIDENCE_FIELD: bounded,
         ALERT_TYPE_FIELD: alertType,
+        DETECTED_TOOL_ID_FIELD: detectedToolId,
     }
 
 

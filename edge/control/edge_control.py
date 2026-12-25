@@ -64,6 +64,8 @@ WIRE_REQUEST_ID_FIELD: str = WIRE_REQUEST_ID_KEY
 WIRE_ITEMS_FIELD: str = "items"
 ## @brief 清单条目的工具编号键；用于全未知帧判定
 ITEM_TOOL_ID_FIELD: str = "tool_id"
+## @brief 清单条目的识别工具编号键；放错时上报识别出的工具号
+ITEM_DETECTED_TOOL_ID_FIELD: str = "detected_tool_id"
 ## @brief 清单条目的告警类型键；用于全未知帧判定
 ITEM_ALERT_FIELD: str = "alert_type"
 ## @brief 清单条目的置信度键；出帧前逐键规范化时使用
@@ -687,7 +689,7 @@ class EdgeControl(BaseService, SignalSink, ICaptureSink, IRecognitionSink, IFram
 
     ## @brief 规范化单条清单条目：缺字段或类型非法时按空值处理并记日志
     #  @param rawItem 上游给出的条目
-    #  @return 恰好四键的合法条目
+    #  @return 恰好五键的合法条目
     #  @note 不让脏条目原样上线被上位机整帧拒绝；单条非法不影响其它条目
     def normalizeAckItem(self, rawItem: object) -> dict[str, object]:
         source = rawItem if isinstance(rawItem, dict) else {}
@@ -696,6 +698,10 @@ class EdgeControl(BaseService, SignalSink, ICaptureSink, IRecognitionSink, IFram
         item[WIRE_POSITION_FIELD] = position if isinstance(position, str) and position else ""
         toolId = source.get(ITEM_TOOL_ID_FIELD, EMPTY_TOOL_ID)
         item[ITEM_TOOL_ID_FIELD] = toolId if isinstance(toolId, str) else EMPTY_TOOL_ID
+        detectedToolId = source.get(ITEM_DETECTED_TOOL_ID_FIELD, EMPTY_TOOL_ID)
+        item[ITEM_DETECTED_TOOL_ID_FIELD] = (
+            detectedToolId if isinstance(detectedToolId, str) else EMPTY_TOOL_ID
+        )
         confidence = source.get(ITEM_CONFIDENCE_FIELD, EMPTY_CONFIDENCE)
         item[ITEM_CONFIDENCE_FIELD] = (
             confidence if isinstance(confidence, (int, float))
