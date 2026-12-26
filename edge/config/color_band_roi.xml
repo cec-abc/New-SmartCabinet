@@ -70,7 +70,7 @@
   </camera>
   <camera workerId="2" cameraIndex="2">
     <position id="01-22" isCalibration="1">
-      <roi x1="905" y1="657" x2="1089" y2="661" />
+      <roi x1="906" y1="679" x2="1094" y2="692" />
     </position>
     <position id="01-23" isCalibration="1">
       <roi x1="720" y1="250" x2="1001" y2="287" />
