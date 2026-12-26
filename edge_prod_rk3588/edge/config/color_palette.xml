@@ -1,27 +1,27 @@
 <?xml version='1.0' encoding='UTF-8'?>
 <colorPalette version="1.0" colorSpace="HSV" hRange="0-179">
   <color id="0" name="红色">
-    <hsv hMin="0" hMax="7" sMin="46" sMax="255" vMin="0" vMax="255" />
+    <hsv hMin="0" hMax="4" sMin="46" sMax="255" vMin="0" vMax="255" />
     <printRgb r="255" g="0" b="0" />
   </color>
   <color id="1" name="橙色">
-    <hsv hMin="8" hMax="30" sMin="46" sMax="255" vMin="0" vMax="255" />
+    <hsv hMin="5" hMax="19" sMin="46" sMax="255" vMin="0" vMax="255" />
     <printRgb r="255" g="170" b="0" />
   </color>
   <color id="2" name="黄绿色">
-    <hsv hMin="31" hMax="53" sMin="46" sMax="255" vMin="0" vMax="255" />
+    <hsv hMin="20" hMax="49" sMin="46" sMax="255" vMin="0" vMax="255" />
     <printRgb r="178" g="255" b="0" />
   </color>
   <color id="3" name="绿色">
-    <hsv hMin="54" hMax="72" sMin="46" sMax="255" vMin="0" vMax="255" />
+    <hsv hMin="50" hMax="89" sMin="46" sMax="255" vMin="0" vMax="255" />
     <printRgb r="8" g="255" b="0" />
   </color>
   <color id="4" name="青绿色">
-    <hsv hMin="73" hMax="97" sMin="36" sMax="255" vMin="0" vMax="255" />
+    <hsv hMin="90" hMax="103" sMin="36" sMax="255" vMin="0" vMax="255" />
     <printRgb r="0" g="255" b="153" />
   </color>
   <color id="5" name="青蓝色">
-    <hsv hMin="98" hMax="135" sMin="46" sMax="255" vMin="0" vMax="255" />
+    <hsv hMin="104" hMax="164" sMin="46" sMax="255" vMin="0" vMax="255" />
     <printRgb r="0" g="187" b="255" />
   </color>
   <color id="10" name="空位色" reserved="true">

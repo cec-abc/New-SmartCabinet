@@ -50,9 +50,6 @@ from edge.infra.camera_identity import (
     resolvePnpIdentityToIndex,
 )
 from edge.infra.color_code_constants import WILDCARD_CODE
-from edge.infra.color_ring_config_provider import (
-    loadColorRingRuntimeConfig,
-)
 from edge.infra.config_manager import IniConfigManager
 from edge.infra.log_manager import LogManager
 from edge.interfaces.i_camera import ICameraDevice
@@ -62,10 +59,10 @@ from edge.interfaces.i_logger import ILogger
 from edge.interfaces.i_recognition_engine import IRecognitionEngine
 from edge.interfaces.i_sinks import DecodedSignal, ICaptureSink
 from edge.interfaces.i_socket import ISocket
-from edge.modules.recognition.color_ring_engine import ColorRingEngine
+from edge.modules.recognition.color_band_engine import ColorBandEngine
 from edge.modules.recognition.recognition_controller import RecognitionController
-from edge.modules.tcp.tcp_comm import TcpComm
-from edge.modules.tcp.tcp_control_layer import LINK_UP, TcpControlLayer
+from edge.modules.tcp.tcp_comm import LINK_UP, TcpComm
+from edge.modules.tcp.tcp_control_layer import TcpControlLayer
 from edge.modules.tcp.tcp_socket import TcpSocket
 from edge.modules.usb.usb_camera_device import (
     FRAME_SOURCE_CAMERA,
@@ -141,8 +138,6 @@ MIN_CAMERA_INDEX_COUNT: int = 1
 MAX_CAMERA_INDEX_COUNT: int = 10
 ## @brief 相机索引配置项名称
 CAMERA_INDICES_KEY: str = "camera_indices"
-## @brief 对照表工作线程编号的下界，编号从 1 起
-MIN_WORKER_ID: int = 1
 ## @brief 双摄一组的相机台数
 DUAL_CAMERA_PAIR_SIZE: int = 2
 ## @brief 汇总去重策略配置项名称
@@ -159,20 +154,8 @@ FRAME_HEIGHT_KEY: str = "frame_height"
 FRAME_FOURCC_KEY: str = "frame_fourcc"
 ## @brief 色环三表配置目录配置键
 COLOR_RING_CONFIG_DIR_KEY: str = "color_ring_config_dir"
-## @brief 色环一致率门限配置键：采样多数票一致率与判定位信度共用
-COLOR_RING_CONFIDENCE_KEY: str = "color_ring_confidence"
 ## @brief 色环三表配置目录缺省值
 DEFAULT_COLOR_RING_CONFIG_DIR: str = "./config"
-## @brief 色环一致率门限缺省值，与标定端 RING_VOTE_CONFIDENCE_MIN 一致
-DEFAULT_COLOR_RING_CONFIDENCE: float = 0.6
-## @brief 色环采样内圈比例配置键：避开色环边缘与底色交界
-COLOR_RING_CORE_RATIO_KEY: str = "color_ring_core_ratio"
-## @brief 色环采样内圈比例缺省值
-DEFAULT_COLOR_RING_CORE_RATIO: float = 0.6
-## @brief 色环区域清晰度下限配置键：拉普拉斯方差，0 表示不检查
-COLOR_RING_MIN_SHARPNESS_KEY: str = "color_ring_min_sharpness"
-## @brief 色环区域清晰度下限缺省值：0 表示关闭，须现场实测后填写
-DEFAULT_COLOR_RING_MIN_SHARPNESS: float = 0.0
 ## @brief 映射同步请求帧型（协议原文）
 MAPPING_SYNC_REQ_TYPE: str = "mapping_sync_req"
 ## @brief 映射同步回执帧型（协议原文）
@@ -394,20 +377,31 @@ class AssemblyParts:
     probeReadFrameDuringCapture: bool = False
 
 
-## @brief 系统初始化：只初始化模块，不启采集/识别线程
+## @brief 系统初始化：初始化模块并提前拉起在线路常驻采集线程，避免首轮请求触发相机 open
 #  @param usb 采集门面
 #  @param recognition 识别门面
 #  @param logStarter 日志消费者启动器
 #  @param logger 日志器
+#  @param onlineWorkerProbe 在线worker探针；须在usb.init()探测后才求值，None表示全部
 #  @return 无
 def initializeModules(usb: UsbController, recognition: RecognitionController,
-                      logStarter: Callable[[], None], logger: ILogger) -> None:
+                      logStarter: Callable[[], None], logger: ILogger,
+                      onlineWorkerProbe: Callable[[], list[int]] | None = None) -> None:
     logStarter()
     usb.init()
     reportCameraProbeSummary(usb, logger)
     ## 链路启动前完成相机预热，避免首轮请求读到曝光未稳定的帧
     usb.prepareCapture()
     recognition.init()
+    ## 开机即拉起在线路常驻采集worker：相机句柄保持打开、空闲期零抓帧，
+    #   首轮请求走 setRequestId 直接取帧，不再触发 2s 级 DSHOW open
+    onlineIds = onlineWorkerProbe() if onlineWorkerProbe is not None else None
+    ## 开机探测全失败(如相机被占用)时不拉起常驻，避免置_capturing却无worker导致请求锁死；
+    #   退回原逻辑由首帧请求按在线worker补建
+    if onlineIds is None or onlineIds:
+        usb.startCapture(workerIds=onlineIds)
+        ## 同步等常驻worker完成open与定焦，链路UP前相机已就绪，首帧请求不再等2s级open
+        usb.waitCaptureReady()
 
 
 ## @brief 打印一行相机探测摘要；现场没接相机时给一句明白话，不再刷图像处理库的原生警告
@@ -832,6 +826,7 @@ def buildSystem(parts: AssemblyParts) -> EdgeControl:
     bindFastOfflineFailure(control, parts)
     wiring.initializeModules = partial(
         initializeModules, usb, recognition, parts.logStarter, parts.logger,
+        onlineWorkerProbe=partial(onlineWorkerIds, parts),
     )
     wiring.startLink = partial(parts.linkStarter, tcp)
     wiring.startCapture = partial(startCaptureWithoutRequest, usb)
@@ -1428,10 +1423,10 @@ class RecognitionInputs:
     dedupStrategy: str = DEFAULT_DEDUP_STRATEGY
 
 
-## @brief 读采集布局：目录、相机索引、采集模式与帧来源，判定最终模式并把目录补足到线程数
+## @brief 读采集布局：目录、相机索引、采集模式，判定最终模式并把目录补足到线程数
 #  @param config 配置读取门面（注入）
 #  @return 解析好的采集布局
-#  @raises EdgeError 帧来源非法、采集模式非法或索引个数越界时抛出，code=CONFIG
+#  @raises EdgeError 采集模式非法或索引个数越界时抛出，code=CONFIG
 def readCaptureLayout(config: IConfig) -> CaptureLayout:
     logDir = resolveConfigPath(str(config.get("log", "dir")))
     configuredCaptureDirs = [
@@ -1442,7 +1437,7 @@ def readCaptureLayout(config: IConfig) -> CaptureLayout:
         resolveConfigPath(item)
         for item in normalizePathList(config.get("recognition", "save_dirs"))
     ]
-    ## 相机配置：索引、模式、帧来源三项决定单摄/双摄与是否真取帧
+    ## 相机配置：索引、层模式与采集模式决定单摄/双摄分组
     cameraIndices = normalizeCameraIndices(config.get("usb", CAMERA_INDICES_KEY))
     layerMode = str(config.get("usb", LAYER_MODE_KEY, default=LAYER_MODE_MULTI))
     if layerMode not in LAYER_MODES:
@@ -1604,23 +1599,38 @@ def buildRecognitionInputs(config: IConfig, layout: CaptureLayout,
     )
 
 
-## @brief 强制装配色环识别引擎；生产代码只允许 colorRing 一种算法
+## @brief 装配 ROI 色带识别引擎；生产代码只允许色带 ROI 一种算法
 #  @param config 配置读取门面（注入）
 #  @param infra 运行基础设施
-#  @param inputs 识别侧装配输入（保留签名兼容，当前不参与色环引擎构造）
+#  @param inputs 识别侧装配输入（保留签名兼容，当前不参与色带引擎构造）
 #  @return 识别引擎实例
 def buildRecognitionEngine(config: IConfig, infra: Infrastructure,
                            inputs: RecognitionInputs) -> IRecognitionEngine:
-    runtime = loadColorRingRuntimeConfig(config)
-    return ColorRingEngine(
-        configDir=resolveConfigPath(runtime.configDir), logger=infra.logManager,
-        confidenceMin=runtime.confidenceMin,
-        ringCoreRatio=runtime.coreRatio,
-        minSharpness=runtime.minSharpness,
-        validRatioMin=runtime.validRatioMin,
-        sampleRadius=runtime.sampleRadius,
-        fallbackRadius=runtime.fallbackRadius,
-        matchPolicy=runtime.matchPolicy,
+    ## 生产采用ROI色带识别：按唯一ROI识别色环反查mapping，三态输出
+    ## 扫描参数来自[recognition]配置，缺省用引擎默认值
+    scanWindow = readInt(config, "recognition", "color_band_scan_window", 10)
+    scanStep = readInt(config, "recognition", "color_band_scan_step", 2)
+    graySatRatio = readFloat(config, "recognition", "color_band_gray_sat_ratio", 0.80)
+    ## 黑底排除阈值按配置注入：哑光黑底反光S可达50~55，真色标最低约73，抬到60留出裕度
+    lowS = readInt(config, "recognition", "color_band_low_s", 60)
+    graySatHardMax = readInt(config, "recognition", "color_band_gray_sat_hard_max", 60)
+    ## 放错结构判据色段置信度下限：排除黑底低置信噪声凑数，真色标0.9+不受影响
+    minStructureConfidence = readFloat(
+        config, "recognition", "color_band_min_structure_confidence", 0.30,
+    )
+    configDir = str(config.get(
+        "recognition", COLOR_RING_CONFIG_DIR_KEY,
+        default=DEFAULT_COLOR_RING_CONFIG_DIR,
+    ))
+    return ColorBandEngine(
+        configDir=resolveConfigPath(configDir),
+        logger=infra.logManager,
+        scanWindow=scanWindow,
+        scanStep=scanStep,
+        graySatRatio=graySatRatio,
+        lowS=lowS,
+        graySatHardMax=graySatHardMax,
+        minStructureConfidence=minStructureConfidence,
     )
 
 

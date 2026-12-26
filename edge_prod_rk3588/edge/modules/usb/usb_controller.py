@@ -5,7 +5,7 @@ import os
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from threading import Event, Lock
-from time import sleep
+from time import monotonic, sleep
 
 from edge.base.base_service import BaseService
 from edge.exceptions import EdgeError, ErrorCode
@@ -216,34 +216,26 @@ class UsbController(BaseService):
         with self._focusLock:
             self._unreachableAddresses = unreachable
 
-    ## @brief 启动预热：打开在线设备、下发定焦、丢弃预热帧并保留稳定句柄
+    ## @brief 启动预热：逐路打开、下发定焦、丢弃预热帧后立即关闭
     #  @return 无
-    #  @note 在TCP链路启动前调用；预热失败的路保持offline，不阻断其余路
+    #  @note 与标定软件口径一致，任何时刻只持有一个句柄，避免多路DSHOW并发抢占
+    #        导致后开的路打不开；定焦在每路打开期间下发，采集worker启动时会再定焦
     def prepareCapture(self) -> None:
         if not self._inited or self._warmedUp:
             return
         with self._captureLock:
             self._activeWorkerIds = set(range(1, len(self._cameraPairs) + 1))
-            openedDevices: list[ICameraDevice] = []
+            activeCameras = self._activeCameraNumbers()
             for index, device in enumerate(self._cameraDevices):
                 address = self._deviceAddress(index, device)
                 try:
                     device.open()
-                    openedDevices.append(device)
-                except Exception as error:
-                    markCameraCommFailed(device)
-                    if self._logger is not None:
-                        self._logger.error(
-                            MODULE_NAME, f"相机预热打开失败 索引 {address}: {error}",
-                        )
-            self.applyFixedFocus()
-            if self._focusStableMs > 0:
-                sleep(self._focusStableMs / 1000.0)
-            for index, device in enumerate(self._cameraDevices):
-                if device not in openedDevices:
-                    continue
-                address = self._deviceAddress(index, device)
-                try:
+                    if index + 1 in activeCameras:
+                        focusValue = self._valueAt(self._focusPositions, index)
+                        zoomValue = self._valueAt(self._zoomPositions, index)
+                        self._applyFocusToDevice(device, address, focusValue, zoomValue)
+                    if self._focusStableMs > 0:
+                        sleep(self._focusStableMs / 1000.0)
                     for _frameIndex in range(self._warmupFrames):
                         device.readFrame()
                         if self._warmupIntervalSec > 0:
@@ -252,13 +244,16 @@ class UsbController(BaseService):
                     markCameraCommFailed(device)
                     if self._logger is not None:
                         self._logger.error(
-                            MODULE_NAME, f"相机预热取帧失败 索引 {address}: {error}",
+                            MODULE_NAME, f"相机预热失败 索引 {address}: {error}",
                         )
+                finally:
+                    ## 打开关、打开关：预热完立刻释放句柄，不给后续路留独占冲突
+                    self._closeProbedDevice(device, address)
             self._warmedUp = True
             if self._logger is not None:
                 self._logger.info(
                     MODULE_NAME,
-                    f"相机启动预热完成：每路丢弃 {self._warmupFrames} 帧，句柄保持打开",
+                    f"相机启动预热完成：逐路丢弃 {self._warmupFrames} 帧并释放句柄",
                 )
 
     ## @brief 确保巡检线程处于可运行状态；停机后再次采集时重建实例（线程不可重启）
@@ -292,13 +287,16 @@ class UsbController(BaseService):
                     self._probeNextIndex = (index + 1) % len(self._cameraDevices)
                     probeIndexes = [index]
 
+        ## 身份巡检只查USB物理枚举、不open相机，采集期同样执行：
+        ## 拔线后稳定身份消失立即置离线，周期帧如实反映，不与采集线程抢句柄
         self._probeIdentityPresence()
-        if capturing:
-            if self._probeReadFrameDuringCapture:
-                self._probeActiveDevices()
-            return
         if self._probeStopping:
             return
+        if capturing:
+            ## 采集中只恢复已离线设备（open时经resolver重定位地址，readFrame成功才恢复ok）
+            self._probeActiveDevices()
+            return
+        ## 空闲期再逐路探测离线设备是否重新插入
         for index in probeIndexes:
             if self._probeStopping:
                 return
@@ -316,13 +314,18 @@ class UsbController(BaseService):
             except Exception:
                 markCameraCommFailed(device)
 
-    ## @brief 采集期间探测所有已打开句柄，拔线立即失效，插回后确认可恢复
+    ## @brief 采集期间巡检：离线路总是尝试恢复，在线路按配置做额外读帧探测
     #  @return 无
+    #  @note 离线路恢复通过device.open重定位地址、readFrame成功才置commOk；
+    #        在线路的拔线检测由_probeIdentityPresence在采集期执行，不在此处抢句柄
     def _probeActiveDevices(self) -> None:
         for device in self._cameraDevices:
             status = device.getStatus()
-            if not bool(status.get("opened", False)):
+            if not bool(status.get("commOk", True)):
+                ## 已离线：尝试打开并读一帧，成功才恢复通信状态
                 self._recoverProbeDevice(device)
+                continue
+            if not self._probeReadFrameDuringCapture:
                 continue
             probe = getattr(device, "probeOpenHandle", None)
             if not callable(probe):
@@ -394,18 +397,23 @@ class UsbController(BaseService):
     def stop(self) -> None:
         self.stopCapture()
 
-    ## @brief 前置校验后并发拉起全部 worker 并立即返回，不等待子线程
+    ## @brief 前置校验后并发拉起 worker 并立即返回，不等待子线程
     #  @param requestId 上位机请求标识，透传给采集线程的帧回调
+    #  @param workerIds 仅拉起指定 worker；None 表示全部，用于开机常驻只拉在线路
     #  @return 拉起成功返回 True
     #  @raises EdgeError 未初始化或已在采集中时抛出，code=CONFIG
-    def startCapture(self, requestId: str = "") -> bool:
+    def startCapture(self, requestId: str = "",
+                     workerIds: list[int] | None = None) -> bool:
         with self._captureLock:
             if not self._inited or self._capturing:
                 raise EdgeError(ErrorCode.CONFIG, "USB 未初始化或已在采集中")
             ## 每次拉起新建实例，绕开 BaseThread.start 同一实例只启动一次的限制
-            workers = self._buildWorkers(requestId)
+            workers = self._buildWorkers(requestId, workerIds)
             self._workers = workers
-            self._activeWorkerIds = set(range(1, len(workers) + 1))
+            self._activeWorkerIds = (
+                set(workerIds) if workerIds is not None
+                else set(range(1, len(workers) + 1))
+            )
             self._capturing = True
             self.resetFocusDispatch()
             self._ensureProbeRunning()
@@ -416,6 +424,28 @@ class UsbController(BaseService):
             message = f"已拉起 {len(workers)} 个采集线程"
             self._logger.info(MODULE_NAME, message)
         return True
+
+    ## @brief 等待常驻worker完成相机open与定焦；开机前置到链路UP之前，让首帧请求不再等open
+    #  @param timeoutSec 最长等待秒数，避免设备全离线时永久阻塞
+    #  @return 就绪返回True，超时或停机返回False
+    def waitCaptureReady(self, timeoutSec: float = 8.0) -> bool:
+        deadline = monotonic() + timeoutSec
+        while monotonic() < deadline:
+            if self._probeStopping:
+                return False
+            with self._captureLock:
+                activeIds = set(self._activeWorkerIds)
+            if not activeIds:
+                return True
+            ## 复用定焦屏障：按真实workerId逐个确认相机已open且定焦下发完成
+            ready = all(
+                self.waitGroupFocusApplied(workerId)()
+                for workerId in activeIds
+            )
+            if ready:
+                return True
+            sleep(0.02)
+        return False
 
     ## @brief 中断全部采集线程并清空实例，允许下一轮重新拉起
     #  @return 无
@@ -448,7 +478,9 @@ class UsbController(BaseService):
         with self._captureLock:
             if not self._inited:
                 raise EdgeError(ErrorCode.CONFIG, "USB 未初始化")
-            if not self._capturing:
+            ## 只在确有常驻worker在跑时才走切换分支；
+            #  开机探测失败或停机后残留_capturing但无worker时，必须补建，否则请求永远锁死
+            if not self._capturing or not self._workers:
                 workers = self._buildWorkers(requestId, workerIds)
                 self._workers = workers
                 self._activeWorkerIds = (

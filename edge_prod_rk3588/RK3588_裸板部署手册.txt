@@ -8,6 +8,15 @@
 3. 本机电脑与板端通过网线直连，或同接一个路由器。
 4. 生产代码目录包名：edge_prod_rk3588
 
+版本更新说明（2026-12-26）：
+  本部署包已与开发包 edge/ 完全同步，识别引擎由老 ColorRingEngine 升级为
+  ColorBandEngine（色带ROI识别），配套新哑光热缩纸 0~5 色域、抗黑底误报阈值、
+  开机常驻采集与首帧加速、以及开机探测失败自愈修复。
+  现场配置已按 RK3588/V4L2 适配：host=0.0.0.0、camera_indices=0..9、
+  /dev/videoN（by-id 稳定绑定见第八章）、识别三表为
+  color_palette.xml / mapping.xml / color_band_roi.xml（参考分辨率 1920x1080）。
+  老引擎文件与 geometry.xml / color_ring_exceptions.xml 不再参与生产识别。
+
 本手册目标
 ------------------------------------------------------------
 1. 板端安装 Python / OpenCV / Numpy / V4L2 工具。
@@ -38,7 +47,7 @@
 交付包
 ------------------------------------------------------------
 可直接拷贝的部署包：
-  D:\CFDZ\BYJSJ\New-SmartCabinet\edge_prod_rk3588_部署包_20261221.zip
+  D:\CFDZ\BYJSJ\New-SmartCabinet\edge_prod_rk3588_部署包_20261226.zip
 
 包内目录：
   edge_prod_rk3588/
@@ -281,8 +290,18 @@ camera_identity_2 = /dev/v4l/by-id/usb-yyyy-video-index0
 
 说明：
 1. 绑定的CAM编号对应逻辑路号，不一定要等于 /dev/videoN。
-2. 当前geometry.xml中已标定的货位主要在CAM1/CAM2，务必把柜内相机绑定到CAM1/CAM2。
+2. 当前色带ROI表 color_band_roi.xml 中已标定的货位主要在CAM1/CAM2（worker=1 对应 CAM1 22 个货位、worker=2 对应 CAM2 2 个货位），务必把柜内相机绑定到CAM1/CAM2。
 3. 固定路径不存在时，程序会标记该CAM离线；插回后自动恢复。
+
+重要（版本更新，色带ROI识别）：
+- 本部署包已同步为色带ROI识别引擎 ColorBandEngine，不再使用老色环引擎 ColorRingEngine，
+  生产识别只读取 config/ 下三张表：color_palette.xml（新哑光0~5色域）、mapping.xml、color_band_roi.xml；
+  geometry.xml 与 color_ring_exceptions.xml 不再参与生产识别。
+- color_band_roi.xml 参考分辨率为 1920x1080，与 config.ini 默认逐路 frame_width/height=1920x1080 匹配。
+  若现场带宽不足需降到 1280x720，请把逐路分辨率改为 1280x720，并按 720p 重新标定 color_band_roi.xml
+  （标定软件 tools/config_manage/calibration_app.py 或按实际画面重新框选色带ROI），否则按比例缩放会降低精度。
+- 抗黑底误报阈值已写入 config.ini [recognition]：color_band_low_s=60、
+  color_band_gray_sat_hard_max=60、color_band_min_structure_confidence=0.30，勿随意调低。
 
 
 ============================================================

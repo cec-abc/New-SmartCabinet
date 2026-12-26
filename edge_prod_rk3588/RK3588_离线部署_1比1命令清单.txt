@@ -9,7 +9,7 @@ RK3588 / 麒麟裸板离线部署 1:1 命令清单
     端口   = 9000
 
 交付包：
-  edge_prod_rk3588_部署包_20261221.zip
+  edge_prod_rk3588_部署包_20261226.zip
   解压后目录：edge_prod_rk3588/
 
 ============================================================
@@ -43,7 +43,7 @@ netsh interface ip set address name="以太网" dhcp
 
 把以下文件复制到U盘根目录：
 
-  edge_prod_rk3588_部署包_20261221.zip
+  edge_prod_rk3588_部署包_20261226.zip
 
 如果板端系统没有 python3 / numpy / cv2，还要在同版本aarch64麒麟机器上准备离线deb：
 
@@ -127,7 +127,7 @@ python3 -c "import sys,numpy,cv2; print(sys.version); print(numpy.__version__, c
 U盘插入板端后执行：
 
 sudo mkdir -p /opt/edge-smartcabinet
-sudo python3 -m zipfile -e /media/usb/edge_prod_rk3588_部署包_20261221.zip /opt/
+sudo python3 -m zipfile -e /media/usb/edge_prod_rk3588_部署包_20261226.zip /opt/
 sudo cp -a /opt/edge_prod_rk3588/. /opt/edge-smartcabinet/
 sudo chown -R root:root /opt/edge-smartcabinet
 sudo chmod +x /opt/edge-smartcabinet/start_edge.sh
@@ -136,7 +136,7 @@ sudo chmod +x /opt/edge-smartcabinet/start_edge.sh
 
 lsblk
 df -h
-find /media /mnt -maxdepth 3 -name "edge_prod_rk3588_部署包_20261221.zip" 2>/dev/null
+find /media /mnt -maxdepth 3 -name "edge_prod_rk3588_部署包_20261226.zip" 2>/dev/null
 
 ============================================================
 第5步：创建虚拟环境和运行目录
@@ -196,6 +196,10 @@ sudo nano /opt/edge-smartcabinet/edge/config/config.ini
 
 camera_identity_1 = /dev/v4l/by-id/usb-xxxx-video-index0
 camera_identity_2 = /dev/v4l/by-id/usb-yyyy-video-index0
+
+注意：新版色带ROI识别(color_band_roi.xml)已标定的货位主要在CAM1/CAM2，
+务必把柜内相机绑定到CAM1/CAM2；color_band_roi.xml 参考分辨率1920x1080，
+与config.ini默认逐路分辨率一致；若现场需降到720p，改分辨率后同步重标ROI。
 
 ============================================================
 第8步：前台启动验证

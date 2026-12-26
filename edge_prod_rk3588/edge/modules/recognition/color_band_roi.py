@@ -1,0 +1,915 @@
+"""长窄ROI色带识别：单帧、H分类、S/V置信、灰隔优先、正逆序匹配。
+
+本模块不依赖GUI或标定软件，可供生产代码直接移植使用。
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from statistics import median
+from typing import Any
+
+try:
+    import numpy as np
+except ImportError:
+    np = None  # type: ignore[assignment]
+
+## @file edge/modules/recognition/color_band_roi.py
+## @brief 可移植的ROI色带识别核心：灰色隔断优先，在隔断之间提取五色序列
+## @author 袁燕
+
+## @brief 默认扫描窗口：沿ROI短边滑动取色带中心线
+DEFAULT_SCAN_WINDOW: int = 10
+## @brief 默认扫描步进：沿ROI长边每2像素取一个样本
+DEFAULT_SCAN_STEP: int = 2
+## @brief 默认最小色段宽度：过滤短过渡噪声
+DEFAULT_MIN_RUN_LEN: int = 5
+## @brief 默认暗点阈值：V低于该值视为无效像素
+DEFAULT_LOW_V: int = 55
+## @brief 默认低饱和阈值：S低于该值视为无颜色信息
+DEFAULT_LOW_S: int = 12
+## @brief 默认最大色环宽度：超过该宽度优先判定为本体颜色
+DEFAULT_MAX_RING_WIDTH_PX: int = 24
+## @brief 默认本体占ROI长度比例阈值
+DEFAULT_BODY_RATIO: float = 0.35
+## @brief 默认低置信阈值
+DEFAULT_LOW_CONFIDENCE: float = 0.55
+## @brief 默认五色窗口最低置信度
+DEFAULT_MIN_WINDOW_CONFIDENCE: float = 0.25
+## @brief 默认最大分节间隔
+DEFAULT_MAX_GROUP_GAP: int = 12
+## @brief 默认灰隔判断半径：按采样点计
+DEFAULT_GRAY_LOCAL_WINDOW: int = 40
+## @brief 默认灰隔饱和度比例
+DEFAULT_GRAY_SAT_RATIO: float = 0.80
+## @brief 灰隔饱和度下限
+DEFAULT_GRAY_SAT_MIN: int = 12
+## @brief 灰隔相对周围颜色的最小饱和度落差
+DEFAULT_GRAY_SAT_DROP_MIN: int = 12
+## @brief 灰隔相对亮度比例
+DEFAULT_GRAY_V_RATIO: float = 0.92
+## @brief 噪声色段并入灰带的最大宽度
+DEFAULT_NOISE_COLOR_MAX_LEN: int = 4
+## @brief 两侧同色时可合并的短灰噪声宽度
+DEFAULT_NOISE_GRAY_MERGE_MAX: int = 2
+## @brief 灰色硬阈值；饱和度低于该值不可能是可靠颜色
+DEFAULT_GRAY_SAT_HARD_MAX: int = 24
+## @brief 灰色软阈值；高于硬阈值但明显偏暗且低饱和仍视为灰
+DEFAULT_GRAY_SAT_SOFT_MAX: int = 40
+## @brief 灰色软判据的亮度比例
+DEFAULT_GRAY_V_SOFT_RATIO: float = 0.85
+## @brief 白光反光剔除的亮度下限：金属高光往往过亮且冲淡颜色
+DEFAULT_SPECULAR_V_MIN: int = 235
+## @brief 白光反光剔除的饱和度上限：只剔近乎纯白的高光，保留过曝彩色色环
+DEFAULT_SPECULAR_S_MAX: int = 20
+## @brief 红色H绕回下界
+RED_WRAP_H_MIN: int = 165
+
+COLOR_NAMES: dict[int, str] = {
+    0: '红', 1: '橙', 2: '黄绿', 3: '绿', 4: '青绿', 5: '青蓝',
+}
+
+FALLBACK_H_RANGES: tuple[tuple[int, int, int], ...] = (
+    (0, 7, 0), (8, 30, 1), (31, 53, 2),
+    (54, 72, 3), (73, 97, 4), (98, 135, 5),
+)
+
+WILDCARD_CODE: int = 255
+## @brief 向量化排序时填补无效像素的哨兵，大于uint8通道上限255
+INVALID_HSV_SENTINEL: int = 256
+FORWARD_DIRECTION: str = '正序'
+REVERSE_DIRECTION: str = '逆序'
+
+
+def _clamp(value: float, lower: float, upper: float) -> float:
+    return max(lower, min(upper, value))
+
+
+@dataclass(frozen=True)
+class ColorBandRoiConfig:
+    """ROI色带识别配置；生产移植时只需要传一个配置对象。"""
+    direction: str = '自动'
+    scanWindow: int = DEFAULT_SCAN_WINDOW
+    scanStep: int = DEFAULT_SCAN_STEP
+    minRunLen: int = DEFAULT_MIN_RUN_LEN
+    lowV: int = DEFAULT_LOW_V
+    lowS: int = DEFAULT_LOW_S
+    maxRingWidthPx: int = DEFAULT_MAX_RING_WIDTH_PX
+    bodyRatio: float = DEFAULT_BODY_RATIO
+    lowConfidence: float = DEFAULT_LOW_CONFIDENCE
+    minWindowConfidence: float = DEFAULT_MIN_WINDOW_CONFIDENCE
+    maxGroupGap: int = DEFAULT_MAX_GROUP_GAP
+    grayLocalWindow: int = DEFAULT_GRAY_LOCAL_WINDOW
+    graySatRatio: float = DEFAULT_GRAY_SAT_RATIO
+    graySatMin: int = DEFAULT_GRAY_SAT_MIN
+    graySatDropMin: int = DEFAULT_GRAY_SAT_DROP_MIN
+    grayVRatio: float = DEFAULT_GRAY_V_RATIO
+    noiseColorMaxLen: int = DEFAULT_NOISE_COLOR_MAX_LEN
+    noiseGrayMergeMax: int = DEFAULT_NOISE_GRAY_MERGE_MAX
+    graySatHardMax: int = DEFAULT_GRAY_SAT_HARD_MAX
+    graySatSoftMax: int = DEFAULT_GRAY_SAT_SOFT_MAX
+    grayVSoftRatio: float = DEFAULT_GRAY_V_SOFT_RATIO
+    specularVMin: int = DEFAULT_SPECULAR_V_MIN
+    specularSMax: int = DEFAULT_SPECULAR_S_MAX
+
+    def normalized(self) -> ColorBandRoiConfig:
+        """返回夹取到合法范围后的配置副本。"""
+        return replace(
+            self,
+            scanWindow=max(3, int(self.scanWindow)),
+            scanStep=max(1, int(self.scanStep)),
+            minRunLen=max(1, int(self.minRunLen)),
+            lowS=max(0, int(self.lowS)),
+            lowV=max(0, int(self.lowV)),
+            maxRingWidthPx=max(1, int(self.maxRingWidthPx)),
+            bodyRatio=float(_clamp(self.bodyRatio, 0.0, 1.0)),
+            lowConfidence=float(_clamp(self.lowConfidence, 0.0, 1.0)),
+            minWindowConfidence=float(_clamp(self.minWindowConfidence, 0.0, 1.0)),
+            maxGroupGap=max(0, int(self.maxGroupGap)),
+            grayLocalWindow=max(1, int(self.grayLocalWindow)),
+            graySatRatio=float(_clamp(self.graySatRatio, 0.35, 0.98)),
+            graySatMin=max(0, int(self.graySatMin)),
+            graySatDropMin=max(0, int(self.graySatDropMin)),
+            grayVRatio=float(_clamp(self.grayVRatio, 0.0, 1.0)),
+            noiseColorMaxLen=max(0, int(self.noiseColorMaxLen)),
+            noiseGrayMergeMax=max(0, int(self.noiseGrayMergeMax)),
+            graySatHardMax=max(0, int(self.graySatHardMax)),
+            graySatSoftMax=max(0, int(self.graySatSoftMax)),
+            grayVSoftRatio=float(_clamp(self.grayVSoftRatio, 0.0, 1.0)),
+            specularVMin=max(0, int(self.specularVMin)),
+            specularSMax=max(0, int(self.specularSMax)),
+        )
+
+
+@dataclass(frozen=True)
+class ColorSample:
+    """一个扫描位置的采样结果；替代原实现中的元组魔法下标。"""
+    code: int | None
+    hue: int
+    saturation: int
+    value: int
+    position: int
+    confidence: float
+    rect: tuple[int, int, int, int]
+
+    def withCode(self, code: int | None) -> ColorSample:
+        return replace(self, code=code)
+
+
+@dataclass(frozen=True)
+class ColorBandRun:
+    """合并后的连续色段或隔断带。"""
+    code: int | None
+    start: int
+    end: int
+    rect: tuple[int, int, int, int]
+    hsv: tuple[int, int, int]
+    confidence: float
+    body: bool = False
+    lowConfidence: bool = False
+    bridgeNext: bool = False
+    bridgePrev: bool = False
+    reason: str = ''
+
+    @property
+    def width(self) -> int:
+        return self.end - self.start + 1
+
+    @property
+    def name(self) -> str:
+        return COLOR_NAMES.get(self.code, '-') if self.code is not None else '间隔'
+
+
+@dataclass(frozen=True)
+class ColorBandCandidate:
+    """一个五色窗口反查到的库位候选。"""
+    position: str
+    toolId: str
+    direction: str
+    confidence: float
+
+
+@dataclass(frozen=True)
+class ColorBandWindow:
+    """连续五个色段组成的匹配窗口。"""
+    index: int
+    codes: tuple[int, ...]
+    start: int
+    end: int
+    confidence: float
+    candidates: tuple[ColorBandCandidate, ...]
+
+
+@dataclass(frozen=True)
+class ColorBandRoiResult:
+    """ROI色带识别结果；只含数据，不依赖GUI。"""
+    direction: str
+    scanWindow: int
+    scanStep: int
+    runs: tuple[ColorBandRun, ...]
+    bodyRuns: tuple[ColorBandRun, ...]
+    windows: tuple[ColorBandWindow, ...]
+    uniqueCandidate: ColorBandCandidate | None
+    summary: str
+    separators: tuple[ColorBandRun, ...] = ()
+    config: ColorBandRoiConfig = field(default_factory=ColorBandRoiConfig)
+
+
+def _entryHRange(entry: Any) -> tuple[int, int] | None:
+    hMin = getattr(entry, 'hMin', None)
+    hMax = getattr(entry, 'hMax', None)
+    if hMin is None or hMax is None:
+        return None
+    if not getattr(entry, 'isConfigured', True):
+        return None
+    return int(hMin), int(hMax)
+
+
+def classifyHue(hue: int, entries: Mapping[int, Any]) -> int | None:
+    """按H分类0~5，红色支持0/179绕回。"""
+    value = int(hue)
+    if value >= RED_WRAP_H_MIN:
+        return 0
+    for code in range(6):
+        entry = entries.get(code)
+        colorRange = _entryHRange(entry) if entry is not None else None
+        if colorRange is not None and colorRange[0] <= value <= colorRange[1]:
+            return code
+    for low, high, code in FALLBACK_H_RANGES:
+        if low <= value <= high:
+            return code
+    return None
+
+
+def _percentile(values: Sequence[int], fraction: float) -> int:
+    ordered = sorted(values)
+    if not ordered:
+        return 0
+    index = min(len(ordered) - 1, int(len(ordered) * fraction))
+    return int(ordered[index])
+
+
+def _medianHsv(values: Sequence[ColorSample]) -> tuple[int, int, int]:
+    return (
+        int(round(median([int(item.hue) for item in values]))),
+        int(round(median([int(item.saturation) for item in values]))),
+        int(round(median([int(item.value) for item in values]))),
+    )
+
+
+def _pixelConfidence(saturation: int, value: int,
+                     validCount: int, totalCount: int,
+                     cfg: ColorBandRoiConfig) -> float:
+    coverage = min(1.0, validCount / totalCount) if totalCount > 0 else 0.0
+    sScore = max(0.0, min(1.0, (saturation - cfg.lowS) / 35.0))
+    if value > 250:
+        vScore = 0.35
+    elif value > 205:
+        vScore = max(0.35, (255 - value) / 50.0)
+    else:
+        vScore = 1.0
+    return round(max(0.0, min(1.0, (0.25 + 0.75 * min(sScore, vScore)) * coverage)), 3)
+
+
+def _collectScanWindows(crossStart: int, crossEnd: int,
+                        scanWindow: int) -> list[tuple[int, int]]:
+    span = crossEnd - crossStart + 1
+    size = min(span, max(3, scanWindow))
+    step = max(1, size // 2)
+    windows = [
+        (low, min(crossEnd, low + size - 1))
+        for low in range(crossStart, crossEnd - size + 2, step)
+    ]
+    return windows or [(crossStart, crossEnd)]
+
+
+def _quickMedianInt(values: list[int]) -> int:
+    """小样本中位数：一次排序取中点，等价于 statistics.median(int)。"""
+    ordered = sorted(values)
+    count = len(ordered)
+    middle = count // 2
+    if count % 2:
+        return ordered[middle]
+    return int(round((ordered[middle - 1] + ordered[middle]) / 2))
+
+
+def _sampleAt(hsvFrame: Any, position: int,
+              scanWindows: Sequence[tuple[int, int]], horizontal: bool,
+              cfg: ColorBandRoiConfig) -> ColorSample:
+    best: tuple[float, tuple[int, int, int], float] | None = None
+    for low, high in scanWindows:
+        patch = (
+            hsvFrame[low:high + 1, position]
+            if horizontal else hsvFrame[position, low:high + 1]
+        )
+        hValues: list[int] = []
+        sValues: list[int] = []
+        vValues: list[int] = []
+        ## 一次性转Python列表，避免逐像素numpy标量装箱（实测快2.7倍且等价）
+        for hue, saturation, value in patch.tolist():
+            ## 剔除金属反光造成的过亮低饱和高光点，保留正常高饱和色环
+            if (saturation > cfg.lowS and value > cfg.lowV
+                    and not (value >= cfg.specularVMin and saturation <= cfg.specularSMax)):
+                hValues.append(hue)
+                sValues.append(saturation)
+                vValues.append(value)
+        count = len(hValues)
+        if not count:
+            continue
+        medianHsv = (
+            _quickMedianInt(hValues),
+            _quickMedianInt(sValues),
+            _quickMedianInt(vValues),
+        )
+        confidence = _pixelConfidence(
+            medianHsv[1], medianHsv[2], count, len(patch), cfg,
+        )
+        score = (count / len(patch)) * (
+            0.4 + 0.6 * min(1.0, (sum(sValues) / count) / 80.0)
+        )
+        if best is None or score > best[0]:
+            best = (score, medianHsv, confidence)
+    if best is None:
+        return ColorSample(None, 0, 0, 0, position, 0.0, (0, 0, 0, 0))
+    _, medianHsv, confidence = best
+    return ColorSample(
+        code=None, hue=medianHsv[0], saturation=medianHsv[1],
+        value=medianHsv[2], position=position, confidence=confidence,
+        rect=(0, 0, 0, 0),
+    )
+
+
+def _quickMedianVec(sortedArr: Any, count: Any, nCols: int) -> Any:
+    """对每列已升序的有效值求中位整数，与 _quickMedianInt 等价。"""
+    cols = np.arange(nCols)
+    lower = sortedArr[np.maximum((count - 1) // 2, 0), cols]
+    upper = sortedArr[count // 2, cols]
+    return np.round((lower + upper) / 2.0).astype(np.int32)
+
+
+def _sampleAtBatch(
+    hsvFrame: Any,
+    axisStart: int, axisEnd: int,
+    crossStart: int, crossEnd: int,
+    horizontal: bool,
+    scanWindows: Sequence[tuple[int, int]],
+    cfg: ColorBandRoiConfig,
+) -> list[ColorSample]:
+    """一次向量化算出ROI沿轴所有扫描列的中位HSV与置信度，判据与 _sampleAt 完全一致。"""
+    positions = list(range(axisStart, axisEnd + 1, cfg.scanStep))
+    nCols = len(positions)
+    if horizontal:
+        blockAll = hsvFrame[crossStart:crossEnd + 1, axisStart:axisEnd + 1:cfg.scanStep]
+    else:
+        blockAll = hsvFrame[
+            axisStart:axisEnd + 1:cfg.scanStep, crossStart:crossEnd + 1
+        ].transpose(1, 0, 2)
+    bestScore = np.full(nCols, -1.0)
+    bestH = np.zeros(nCols, np.int32)
+    bestS = np.zeros(nCols, np.int32)
+    bestV = np.zeros(nCols, np.int32)
+    bestConf = np.zeros(nCols, np.float64)
+    bestCount = np.zeros(nCols, np.int32)
+    for low, high in scanWindows:
+        lo, hi = low - crossStart, high - crossStart + 1
+        block = blockAll[lo:hi]
+        winSize = hi - lo
+        hue = block[:, :, 0].astype(np.int32)
+        sat = block[:, :, 1].astype(np.int32)
+        val = block[:, :, 2].astype(np.int32)
+        specular = (val >= cfg.specularVMin) & (sat <= cfg.specularSMax)
+        mask = (sat > cfg.lowS) & (val > cfg.lowV) & ~specular
+        count = mask.sum(axis=0)
+        hSort = np.where(mask, hue, INVALID_HSV_SENTINEL).astype(np.int32)
+        hSort.sort(axis=0)
+        sSort = np.where(mask, sat, INVALID_HSV_SENTINEL).astype(np.int32)
+        sSort.sort(axis=0)
+        vSort = np.where(mask, val, INVALID_HSV_SENTINEL).astype(np.int32)
+        vSort.sort(axis=0)
+        medH = _quickMedianVec(hSort, count, nCols)
+        medS = _quickMedianVec(sSort, count, nCols)
+        medV = _quickMedianVec(vSort, count, nCols)
+        sumS = (sat * mask).sum(axis=0)
+        safeCount = np.maximum(count, 1)
+        score = (count / winSize) * (0.4 + 0.6 * np.minimum(1.0, (sumS / safeCount) / 80.0))
+        coverage = np.minimum(1.0, count / winSize)
+        sScore = np.clip((medS - cfg.lowS) / 35.0, 0.0, 1.0)
+        vScore = np.where(
+            medV > 250, 0.35,
+            np.where(medV > 205, np.maximum(0.35, (255 - medV) / 50.0), 1.0),
+        )
+        conf = np.clip((0.25 + 0.75 * np.minimum(sScore, vScore)) * coverage, 0.0, 1.0)
+        better = (count > 0) & (score > bestScore)
+        bestScore = np.where(better, score, bestScore)
+        bestH = np.where(better, medH, bestH)
+        bestS = np.where(better, medS, bestS)
+        bestV = np.where(better, medV, bestV)
+        bestConf = np.where(better, conf, bestConf)
+        bestCount = np.where(better, count, bestCount)
+    samples: list[ColorSample] = []
+    for index, position in enumerate(positions):
+        if bestCount[index] == 0:
+            samples.append(ColorSample(None, 0, 0, 0, position, 0.0, (0, 0, 0, 0)))
+        else:
+            ## 用Python round保留与_pixelConfidence一致的半数边界舍入口径
+            samples.append(ColorSample(
+                None, int(bestH[index]), int(bestS[index]), int(bestV[index]),
+                position, round(float(bestConf[index]), 3), (0, 0, 0, 0),
+            ))
+    return samples
+
+
+def _sampleCode(sample: ColorSample | Any) -> int | None:
+    return sample.code if hasattr(sample, 'code') else sample[0]
+
+
+def _samplePosition(sample: ColorSample | Any) -> int:
+    return sample.position if hasattr(sample, 'position') else sample[4]
+
+
+def _sampleGroupsWithIndex(
+    samples: Sequence[ColorSample], step: int,
+) -> list[tuple[int, int, list[ColorSample]]]:
+    groups: list[tuple[int, int, list[ColorSample]]] = []
+    start = 0
+    for index in range(1, len(samples) + 1):
+        broken = index < len(samples) and (
+            _sampleCode(samples[index]) != _sampleCode(samples[start])
+            or _samplePosition(samples[index]) - _samplePosition(samples[index - 1]) > step
+        )
+        if index == len(samples) or broken:
+            groups.append((start, index, list(samples[start:index])))
+            start = index
+    return groups
+
+
+def _sampleGroups(samples: Sequence[ColorSample], step: int) -> list[list[ColorSample]]:
+    return [group for _, _, group in _sampleGroupsWithIndex(samples, step)]
+
+
+def _collectSeparatorRuns(samples: Sequence[ColorSample],
+                          step: int) -> list[ColorBandRun]:
+    separators: list[ColorBandRun] = []
+    for group in _sampleGroups(samples, step):
+        if group[0].code is not None:
+            continue
+        separators.append(ColorBandRun(
+            code=None,
+            start=group[0].position, end=group[-1].position,
+            rect=group[0].rect, hsv=_medianHsv(group),
+            confidence=0.0, reason='灰色/黑色隔断',
+        ))
+    return separators
+
+
+def _mergeRuns(samples: Sequence[ColorSample], step: int,
+               minRunLen: int) -> list[ColorBandRun]:
+    runs: list[ColorBandRun] = []
+    for group in _sampleGroups(samples, step):
+        first = group[0]
+        if first.code is None or len(group) < minRunLen:
+            continue
+        runs.append(ColorBandRun(
+            code=first.code, start=first.position, end=group[-1].position,
+            rect=first.rect, hsv=_medianHsv(group),
+            confidence=round(median([item.confidence for item in group]), 3),
+        ))
+    return runs
+
+
+def _markRelativeGrayVec(samples: Sequence[ColorSample],
+                         cfg: ColorBandRoiConfig) -> list[ColorSample]:
+    """向量化相对灰判定，判据与 _markRelativeGraySamples 逐样本完全一致。"""
+    from numpy.lib.stride_tricks import sliding_window_view
+    count = len(samples)
+    half = cfg.grayLocalWindow
+    sat = np.array([item.saturation for item in samples], dtype=np.int32)
+    val = np.array([item.value for item in samples], dtype=np.int32)
+    conf = np.array([item.confidence for item in samples], dtype=np.float64)
+    width = 2 * half + 1
+    sPad = np.pad(sat, (half, half), constant_values=0)
+    vPad = np.pad(val, (half, half), constant_values=0)
+    sWin = sliding_window_view(sPad, width)
+    vWin = sliding_window_view(vPad, width)
+    rows = np.arange(count)
+
+    def pct75(window: Any, fallback: Any) -> Any:
+        mask = window > 0
+        valid = mask.sum(axis=1)
+        ordered = np.where(mask, window, INVALID_HSV_SENTINEL).astype(np.int32)
+        ordered.sort(axis=1)
+        index = np.minimum(valid - 1, (valid * 0.75).astype(np.int32))
+        return np.where(valid > 0, ordered[rows, np.maximum(index, 0)], fallback)
+
+    localHighS = pct75(sWin, sat).astype(np.float64)
+    localHighV = pct75(vWin, val).astype(np.float64)
+    threshold = np.maximum(cfg.graySatMin, np.round(localHighS * cfg.graySatRatio))
+    softGray = (sat < cfg.graySatSoftMax) & (val < localHighV * cfg.grayVSoftRatio)
+    satGray = (sat < cfg.graySatHardMax) | (
+        softGray
+        & (localHighS >= cfg.graySatMin + cfg.graySatDropMin)
+        & (localHighS - sat >= cfg.graySatDropMin)
+        & (sat < threshold)
+    )
+    valueGray = (
+        (sat < cfg.graySatMin + cfg.graySatDropMin)
+        & (localHighV >= cfg.lowV + cfg.graySatDropMin)
+        & (val < localHighV * cfg.grayVRatio)
+    )
+    relativeGray = valueGray | (satGray & (val < localHighV * 0.97))
+    gray = (conf <= 0) | (sat < cfg.graySatMin) | relativeGray
+    return [item.withCode(None) if gray[index] else item for index, item in enumerate(samples)]
+
+
+def _markRelativeGraySamples(samples: Sequence[ColorSample],
+                             cfg: ColorBandRoiConfig) -> list[ColorSample]:
+    if np is not None and samples:
+        try:
+            return _markRelativeGrayVec(samples, cfg)
+        except ImportError:
+            ## 老版本numpy无sliding_window_view时回退逐样本循环
+            pass
+    marked: list[ColorSample] = []
+    half = cfg.grayLocalWindow
+    for index, sample in enumerate(samples):
+        low = max(0, index - half)
+        high = min(len(samples), index + half + 1)
+        local = samples[low:high]
+        localSaturations = [item.saturation for item in local if item.saturation > 0]
+        localValues = [item.value for item in local if item.value > 0]
+        localHighS = _percentile(localSaturations, 0.75) if localSaturations else sample.saturation
+        localHighV = _percentile(localValues, 0.75) if localValues else sample.value
+        threshold = max(cfg.graySatMin, int(round(localHighS * cfg.graySatRatio)))
+        softGray = (
+            sample.saturation < cfg.graySatSoftMax
+            and sample.value < localHighV * cfg.grayVSoftRatio
+        )
+        satGray = (
+            sample.saturation < cfg.graySatHardMax
+            or (
+                softGray
+                and localHighS >= cfg.graySatMin + cfg.graySatDropMin
+                and localHighS - sample.saturation >= cfg.graySatDropMin
+                and sample.saturation < threshold
+            )
+        )
+        valueGray = (
+            sample.saturation < cfg.graySatMin + cfg.graySatDropMin
+            and localHighV >= cfg.lowV + cfg.graySatDropMin
+            and sample.value < localHighV * cfg.grayVRatio
+        )
+        relativeGray = valueGray or (satGray and sample.value < localHighV * 0.97)
+        if sample.confidence <= 0 or sample.saturation < cfg.graySatMin or relativeGray:
+            marked.append(sample.withCode(None))
+        else:
+            marked.append(sample)
+    return marked
+
+
+def _mergeShortGrayNoise(samples: Sequence[ColorSample],
+                         step: int, cfg: ColorBandRoiConfig) -> list[ColorSample]:
+    merged = list(samples)
+    groups = _sampleGroupsWithIndex(merged, step)
+    for groupIndex, (_start, _end, group) in enumerate(groups):
+        code = group[0].code
+        if code is not None or len(group) > cfg.noiseGrayMergeMax:
+            continue
+        leftCode = groups[groupIndex - 1][2][0].code if groupIndex > 0 else None
+        rightCode = (
+            groups[groupIndex + 1][2][0].code
+            if groupIndex + 1 < len(groups) else None
+        )
+        if leftCode is not None and leftCode == rightCode:
+            for offset, item in enumerate(group):
+                merged[_start + offset] = item.withCode(leftCode)
+    return merged
+
+
+def _filterNoisySamples(samples: Sequence[ColorSample], step: int,
+                        minColorLen: int,
+                        cfg: ColorBandRoiConfig | None = None) -> list[ColorSample]:
+    cfg = (cfg or ColorBandRoiConfig()).normalized()
+    filtered = list(samples)
+    for start, _end, group in _sampleGroupsWithIndex(filtered, step):
+        code = _sampleCode(group[0])
+        if code is not None and len(group) <= cfg.noiseColorMaxLen:
+            for offset, item in enumerate(group):
+                if hasattr(item, 'withCode'):
+                    filtered[start + offset] = item.withCode(None)
+                else:
+                    filtered[start + offset] = (
+                        None, item[1], item[2], item[3],
+                        item[4], item[5], item[6],
+                    )
+    merged: list[ColorSample] = []
+    for group in _sampleGroups(filtered, step):
+        if _sampleCode(group[0]) is None or len(group) >= minColorLen:
+            merged.extend(group)
+    return merged
+
+
+def _rectAt(run: ColorBandRun, position: int) -> tuple[int, int, int, int]:
+    x1, y1, x2, y2 = run.rect
+    if x1 == x2:
+        return position, y1, position, y2
+    return x1, position, x2, position
+
+
+def _markBodyRuns(runs: Sequence[ColorBandRun], axisLength: int,
+                  cfg: ColorBandRoiConfig) -> tuple[
+                      list[ColorBandRun], list[ColorBandRun]]:
+    widths = [run.width for run in runs]
+    medianWidth = int(round(median(widths))) if widths else cfg.minRunLen
+    maxRingWidth = max(cfg.maxRingWidthPx, medianWidth * 2)
+    bandWidth = max(cfg.minRunLen, min(medianWidth, maxRingWidth))
+    valid: list[ColorBandRun] = []
+    body: list[ColorBandRun] = []
+    for index, run in enumerate(runs):
+        reasons: list[str] = []
+        if run.width > maxRingWidth:
+            reasons.append(f'色段过长>{maxRingWidth}px')
+        if axisLength > 0 and run.width / axisLength > cfg.bodyRatio:
+            reasons.append(f'占ROI>{int(cfg.bodyRatio * 100)}%')
+        if not reasons:
+            valid.append(replace(
+                run, lowConfidence=run.confidence < cfg.lowConfidence,
+            ))
+            continue
+        splitCode: ColorBandRun | None = None
+        bodyStart, bodyEnd = run.start, run.end
+        if run.width > bandWidth * 2 and index == 0 and len(runs) > 1:
+            splitCode = replace(
+                run,
+                start=run.start, end=run.start + bandWidth - 1,
+                rect=_rectAt(run, run.start),
+                lowConfidence=run.confidence < cfg.lowConfidence,
+                bridgeNext=True,
+            )
+            bodyStart = run.start + bandWidth
+        elif run.width > bandWidth * 2 and index == len(runs) - 1 and index > 0:
+            splitCode = replace(
+                run,
+                start=run.end - bandWidth + 1, end=run.end,
+                rect=_rectAt(run, run.end - bandWidth + 1),
+                lowConfidence=run.confidence < cfg.lowConfidence,
+                bridgePrev=True,
+            )
+            bodyEnd = run.end - bandWidth
+        if splitCode is not None:
+            valid.append(splitCode)
+        if bodyStart <= bodyEnd:
+            body.append(replace(
+                run, start=bodyStart, end=bodyEnd,
+                rect=_rectAt(run, bodyStart), body=True,
+                reason='/'.join(reasons) + '/边缘拆分保留色环',
+            ))
+    return valid, body
+
+
+def _buildMappingIndex(items: Sequence[Any]) -> tuple[
+    dict[tuple[int, ...], list[ColorBandCandidate]],
+    list[tuple[tuple[int, ...], tuple[int, ...], ColorBandCandidate]],
+]:
+    """预计算mapping索引：精确五色直接字典查找，含255通配的预设有效位。"""
+    exact: dict[tuple[int, ...], list[ColorBandCandidate]] = {}
+    wildcards: list[tuple[tuple[int, ...], tuple[int, ...], ColorBandCandidate]] = []
+    for item in items:
+        expected = tuple(int(value) for value in getattr(item, 'colorCodes', ()))
+        candidate = ColorBandCandidate(
+            position=str(getattr(item, 'position', '')),
+            toolId=str(getattr(item, 'toolId', '')),
+            direction='',
+            confidence=0.0,
+        )
+        validIndexes = tuple(
+            index for index, code in enumerate(expected) if code != WILDCARD_CODE
+        )
+        if not validIndexes:
+            wildcards.append((expected, validIndexes, candidate))
+        elif len(validIndexes) == len(expected):
+            exact.setdefault(expected, []).append(candidate)
+        else:
+            wildcards.append((expected, validIndexes, candidate))
+    return exact, wildcards
+
+
+def _matchCodesWithIndex(
+    codes: tuple[int, ...],
+    index: tuple[dict[tuple[int, ...], list[ColorBandCandidate]],
+                 list[tuple[tuple[int, ...], tuple[int, ...], ColorBandCandidate]]],
+    direction: str, confidence: float,
+) -> tuple[ColorBandCandidate, ...]:
+    exact, wildcards = index
+    matched = list(exact.get(codes, ()))
+    for _expected, validIndexes, candidate in wildcards:
+        if all(codes[i] == _expected[i] for i in validIndexes):
+            matched.append(candidate)
+    return tuple(replace(candidate, direction=direction, confidence=round(confidence, 3))
+                 for candidate in matched)
+
+
+def _buildWindows(runs: Sequence[ColorBandRun], items: Sequence[Any],
+                  cfg: ColorBandRoiConfig,
+                  separators: Sequence[ColorBandRun],
+                  mappingIndex: Any = None) -> tuple[ColorBandWindow, ...]:
+    groups: list[list[ColorBandRun]] = []
+    current: list[ColorBandRun] = []
+    for run in runs:
+        bridged = bool(current and (current[-1].bridgeNext or run.bridgePrev))
+        separated = bool(current and any(
+            separator.start >= current[-1].end
+            and separator.end <= run.start
+            for separator in separators
+        ))
+        if (
+            current and not bridged and not separated
+            and run.start - current[-1].end > cfg.maxGroupGap
+        ):
+            groups.append(current)
+            current = []
+        current.append(run)
+    if current:
+        groups.append(current)
+
+    windows: list[ColorBandWindow] = []
+    for group in groups:
+        for index in range(len(group) - 4):
+            selected = group[index:index + 5]
+            confidence = round(median([run.confidence for run in selected]), 3)
+            if confidence < cfg.minWindowConfidence:
+                continue
+            codes = tuple(int(run.code) for run in selected if run.code is not None)
+            if len(codes) != 5:
+                continue
+            index = mappingIndex if mappingIndex is not None else _buildMappingIndex(items)
+            candidates = (
+                _matchCodesWithIndex(codes, index, FORWARD_DIRECTION, confidence)
+                + _matchCodesWithIndex(tuple(reversed(codes)), index, REVERSE_DIRECTION, confidence)
+            )
+            windows.append(ColorBandWindow(
+                index=len(windows) + 1, codes=codes,
+                start=selected[0].start, end=selected[-1].end,
+                confidence=confidence, candidates=candidates,
+            ))
+    return tuple(windows)
+
+
+def analyzeColorBandRoi(
+    frame: Any,
+    hsvFrame: Any,
+    roi: tuple[int, int, int, int],
+    colorEntries: Mapping[int, Any],
+    mappingItems: Sequence[Any],
+    direction: str | None = None,
+    scanWindow: int | None = None,
+    scanStep: int | None = None,
+    minRunLen: int | None = None,
+    graySatRatio: float | None = None,
+    config: ColorBandRoiConfig | None = None,
+    mappingIndex: Any = None,
+) -> ColorBandRoiResult:
+    """单帧分析长窄ROI。
+
+    生产移植建议只传 ``config``；旧调用方式保留以兼容标定软件。
+    """
+    cfg = (config or ColorBandRoiConfig()).normalized()
+    overrides: dict[str, Any] = {}
+    if direction is not None:
+        overrides['direction'] = direction
+    if scanWindow is not None:
+        overrides['scanWindow'] = scanWindow
+    if scanStep is not None:
+        overrides['scanStep'] = scanStep
+    if minRunLen is not None:
+        overrides['minRunLen'] = minRunLen
+    if graySatRatio is not None:
+        overrides['graySatRatio'] = graySatRatio
+    if overrides:
+        cfg = replace(cfg, **overrides).normalized()
+
+    x1, y1, x2, y2 = roi
+    horizontal = (
+        cfg.direction == '横向'
+        or (cfg.direction == '自动' and (x2 - x1) >= (y2 - y1))
+    )
+    axisStart, axisEnd = (x1, x2) if horizontal else (y1, y2)
+    crossStart, crossEnd = (y1, y2) if horizontal else (x1, x2)
+    axisLength = max(1, axisEnd - axisStart)
+
+    scanWindows = _collectScanWindows(crossStart, crossEnd, cfg.scanWindow)
+    if np is not None and hasattr(hsvFrame, "shape"):
+        baseSamples = _sampleAtBatch(
+            hsvFrame, axisStart, axisEnd, crossStart, crossEnd,
+            horizontal, scanWindows, cfg,
+        )
+    else:
+        baseSamples = [
+            _sampleAt(hsvFrame, position, scanWindows, horizontal, cfg)
+            for position in range(axisStart, axisEnd + 1, cfg.scanStep)
+        ]
+    samples: list[ColorSample] = []
+    for sample in baseSamples:
+        code = classifyHue(sample.hue, colorEntries) if sample.confidence > 0 else None
+        rect = (
+            (sample.position, crossStart, sample.position, crossEnd)
+            if horizontal else (crossStart, sample.position, crossEnd, sample.position)
+        )
+        samples.append(replace(sample, code=code, rect=rect))
+
+    marked = _markRelativeGraySamples(samples, cfg)
+    mergedGray = _mergeShortGrayNoise(marked, cfg.scanStep, cfg)
+    cleaned = _filterNoisySamples(mergedGray, cfg.scanStep, cfg.minRunLen, cfg)
+    separators = _collectSeparatorRuns(cleaned, cfg.scanStep)
+    runs = _mergeRuns(cleaned, cfg.scanStep, cfg.minRunLen)
+    validRuns, bodyRuns = _markBodyRuns(runs, axisLength, cfg)
+    index = mappingIndex if mappingIndex is not None else _buildMappingIndex(mappingItems)
+    windows = _buildWindows(validRuns, mappingItems, cfg, separators, index)
+
+    allCandidates = [
+        candidate for window in windows for candidate in window.candidates
+    ]
+    uniqueKeys = {
+        (candidate.position, candidate.toolId, candidate.direction)
+        for candidate in allCandidates
+    }
+    uniqueCandidate: ColorBandCandidate | None = None
+    if len(uniqueKeys) == 1 and allCandidates:
+        uniqueCandidate = sorted(
+            allCandidates, key=lambda item: item.confidence, reverse=True,
+        )[0]
+        summary = (
+            f"唯一匹配：{uniqueCandidate.position} / {uniqueCandidate.toolId} "
+            f"（{uniqueCandidate.direction}）"
+        )
+    elif not allCandidates:
+        summary = '未找到匹配库位'
+    else:
+        summary = f'存在{len(uniqueKeys)}个候选，需人工确认'
+
+    return ColorBandRoiResult(
+        direction='横向' if horizontal else '纵向',
+        scanWindow=cfg.scanWindow,
+        scanStep=cfg.scanStep,
+        runs=tuple(validRuns),
+        bodyRuns=tuple(bodyRuns),
+        windows=windows,
+        uniqueCandidate=uniqueCandidate,
+        summary=summary,
+        separators=tuple(separators),
+        config=cfg,
+    )
+
+
+def formatRoiBandResult(result: ColorBandRoiResult) -> str:
+    """把识别结果格式化为文本；标定软件和生产日志均可复用。"""
+    lines = [
+        f"方向={result.direction} 扫描窗口={result.scanWindow} 步进={result.scanStep}",
+        f"结论：{result.summary}",
+        '',
+        '有效色段：',
+    ]
+    for run in result.runs:
+        flag = ' [低置信]' if run.lowConfidence else ''
+        lines.append(
+            f"  {run.code} {run.name} 轴={run.start}-{run.end} "
+            f"宽={run.width} HSV={run.hsv} 置信={run.confidence:.2f}{flag}"
+        )
+    if not result.runs:
+        lines.append('  （无）')
+    lines.append('')
+    lines.append('灰色/黑色隔断带：')
+    if not result.separators:
+        lines.append('  （无）')
+    for separator in result.separators:
+        lines.append(
+            f"  轴={separator.start}-{separator.end} 宽={separator.width} "
+            f"HSV={separator.hsv}"
+        )
+    lines.append('')
+    lines.append('排除的本体/无效长段：')
+    if not result.bodyRuns:
+        lines.append('  （无）')
+    for run in result.bodyRuns:
+        codeLabel = run.name if run.code is not None else '间隔'
+        lines.append(
+            f"  {codeLabel} 轴={run.start}-{run.end} 宽={run.width} "
+            f"原因={run.reason}"
+        )
+    lines.append('')
+    lines.append('五色滑窗与候选库位：')
+    if not result.windows:
+        lines.append('  （无有效五色窗口）')
+    for window in result.windows:
+        sequence = '-'.join(str(code) for code in window.codes)
+        lines.append(
+            f"  窗口{window.index} {sequence} 轴={window.start}-{window.end} "
+            f"置信={window.confidence:.2f}"
+        )
+        if not window.candidates:
+            lines.append('    无匹配')
+        for candidate in window.candidates:
+            lines.append(
+                f"    {candidate.direction} {candidate.position} "
+                f"{candidate.toolId} 置信={candidate.confidence:.2f}"
+            )
+    return '\n'.join(lines)

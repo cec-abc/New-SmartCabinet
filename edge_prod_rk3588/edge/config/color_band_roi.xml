@@ -1,0 +1,79 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<colorBandRoiLayout version="1.0" referenceWidth="1920" referenceHeight="1080">
+  <camera workerId="1" cameraIndex="1">
+    <position id="01-01" isCalibration="1">
+      <roi x1="1029" y1="590" x2="1228" y2="603" />
+    </position>
+    <position id="01-02" isCalibration="1">
+      <roi x1="1159" y1="528" x2="1337" y2="547" />
+    </position>
+    <position id="01-03" isCalibration="1">
+      <roi x1="1029" y1="590" x2="1228" y2="603" />
+    </position>
+    <position id="01-04" isCalibration="1">
+      <roi x1="1029" y1="590" x2="1228" y2="603" />
+    </position>
+    <position id="01-05" isCalibration="1">
+      <roi x1="1029" y1="590" x2="1228" y2="603" />
+    </position>
+    <position id="01-06" isCalibration="1">
+      <roi x1="1029" y1="590" x2="1228" y2="603" />
+    </position>
+    <position id="01-07" isCalibration="1">
+      <roi x1="1029" y1="590" x2="1228" y2="603" />
+    </position>
+    <position id="01-08" isCalibration="1">
+      <roi x1="1029" y1="590" x2="1228" y2="603" />
+    </position>
+    <position id="01-09" isCalibration="1">
+      <roi x1="1029" y1="590" x2="1228" y2="603" />
+    </position>
+    <position id="01-10" isCalibration="1">
+      <roi x1="1029" y1="590" x2="1228" y2="603" />
+    </position>
+    <position id="01-11" isCalibration="1">
+      <roi x1="1029" y1="590" x2="1228" y2="603" />
+    </position>
+    <position id="01-12" isCalibration="1">
+      <roi x1="1029" y1="590" x2="1228" y2="603" />
+    </position>
+    <position id="01-13" isCalibration="1">
+      <roi x1="1029" y1="590" x2="1228" y2="603" />
+    </position>
+    <position id="01-14" isCalibration="1">
+      <roi x1="1029" y1="590" x2="1228" y2="603" />
+    </position>
+    <position id="01-15" isCalibration="1">
+      <roi x1="1029" y1="590" x2="1228" y2="603" />
+    </position>
+    <position id="01-16" isCalibration="1">
+      <roi x1="1029" y1="590" x2="1228" y2="603" />
+    </position>
+    <position id="01-17" isCalibration="1">
+      <roi x1="1029" y1="590" x2="1228" y2="603" />
+    </position>
+    <position id="01-18" isCalibration="1">
+      <roi x1="1029" y1="590" x2="1228" y2="603" />
+    </position>
+    <position id="01-19" isCalibration="1">
+      <roi x1="1029" y1="590" x2="1228" y2="603" />
+    </position>
+    <position id="01-20" isCalibration="1">
+      <roi x1="1029" y1="590" x2="1228" y2="603" />
+    </position>
+    <position id="01-21" isCalibration="1">
+      <roi x1="1029" y1="590" x2="1228" y2="603" />
+    </position>
+    <position id="03-07" isCalibration="1">
+      <roi x1="1029" y1="590" x2="1228" y2="603" />
+    </position>
+  </camera>
+  <camera workerId="2" cameraIndex="2">
+    <position id="01-22" isCalibration="1">
+      <roi x1="906" y1="679" x2="1094" y2="692" />
+    </position>
+    <position id="01-23" isCalibration="1">
+      <roi x1="720" y1="250" x2="1001" y2="287" />
+    </position>
+  </camera>
+</colorBandRoiLayout>
