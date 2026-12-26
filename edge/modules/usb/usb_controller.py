@@ -478,7 +478,9 @@ class UsbController(BaseService):
         with self._captureLock:
             if not self._inited:
                 raise EdgeError(ErrorCode.CONFIG, "USB 未初始化")
-            if not self._capturing:
+            ## 只在确有常驻worker在跑时才走切换分支；
+            #  开机探测失败或停机后残留_capturing但无worker时，必须补建，否则请求永远锁死
+            if not self._capturing or not self._workers:
                 workers = self._buildWorkers(requestId, workerIds)
                 self._workers = workers
                 self._activeWorkerIds = (

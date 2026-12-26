@@ -396,9 +396,12 @@ def initializeModules(usb: UsbController, recognition: RecognitionController,
     ## 开机即拉起在线路常驻采集worker：相机句柄保持打开、空闲期零抓帧，
     #   首轮请求走 setRequestId 直接取帧，不再触发 2s 级 DSHOW open
     onlineIds = onlineWorkerProbe() if onlineWorkerProbe is not None else None
-    usb.startCapture(workerIds=onlineIds)
-    ## 同步等常驻worker完成open与定焦，链路UP前相机已就绪，首帧请求不再等2s级open
-    usb.waitCaptureReady()
+    ## 开机探测全失败(如相机被占用)时不拉起常驻，避免置_capturing却无worker导致请求锁死；
+    #   退回原逻辑由首帧请求按在线worker补建
+    if onlineIds is None or onlineIds:
+        usb.startCapture(workerIds=onlineIds)
+        ## 同步等常驻worker完成open与定焦，链路UP前相机已就绪，首帧请求不再等2s级open
+        usb.waitCaptureReady()
 
 
 ## @brief 打印一行相机探测摘要；现场没接相机时给一句明白话，不再刷图像处理库的原生警告
