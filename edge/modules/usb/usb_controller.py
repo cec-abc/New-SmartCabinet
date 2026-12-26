@@ -5,7 +5,7 @@ import os
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from threading import Event, Lock
-from time import sleep
+from time import monotonic, sleep
 
 from edge.base.base_service import BaseService
 from edge.exceptions import EdgeError, ErrorCode
@@ -397,18 +397,23 @@ class UsbController(BaseService):
     def stop(self) -> None:
         self.stopCapture()
 
-    ## @brief 前置校验后并发拉起全部 worker 并立即返回，不等待子线程
+    ## @brief 前置校验后并发拉起 worker 并立即返回，不等待子线程
     #  @param requestId 上位机请求标识，透传给采集线程的帧回调
+    #  @param workerIds 仅拉起指定 worker；None 表示全部，用于开机常驻只拉在线路
     #  @return 拉起成功返回 True
     #  @raises EdgeError 未初始化或已在采集中时抛出，code=CONFIG
-    def startCapture(self, requestId: str = "") -> bool:
+    def startCapture(self, requestId: str = "",
+                     workerIds: list[int] | None = None) -> bool:
         with self._captureLock:
             if not self._inited or self._capturing:
                 raise EdgeError(ErrorCode.CONFIG, "USB 未初始化或已在采集中")
             ## 每次拉起新建实例，绕开 BaseThread.start 同一实例只启动一次的限制
-            workers = self._buildWorkers(requestId)
+            workers = self._buildWorkers(requestId, workerIds)
             self._workers = workers
-            self._activeWorkerIds = set(range(1, len(workers) + 1))
+            self._activeWorkerIds = (
+                set(workerIds) if workerIds is not None
+                else set(range(1, len(workers) + 1))
+            )
             self._capturing = True
             self.resetFocusDispatch()
             self._ensureProbeRunning()
@@ -419,6 +424,28 @@ class UsbController(BaseService):
             message = f"已拉起 {len(workers)} 个采集线程"
             self._logger.info(MODULE_NAME, message)
         return True
+
+    ## @brief 等待常驻worker完成相机open与定焦；开机前置到链路UP之前，让首帧请求不再等open
+    #  @param timeoutSec 最长等待秒数，避免设备全离线时永久阻塞
+    #  @return 就绪返回True，超时或停机返回False
+    def waitCaptureReady(self, timeoutSec: float = 8.0) -> bool:
+        deadline = monotonic() + timeoutSec
+        while monotonic() < deadline:
+            if self._probeStopping:
+                return False
+            with self._captureLock:
+                activeIds = set(self._activeWorkerIds)
+            if not activeIds:
+                return True
+            ## 复用定焦屏障：按真实workerId逐个确认相机已open且定焦下发完成
+            ready = all(
+                self.waitGroupFocusApplied(workerId)()
+                for workerId in activeIds
+            )
+            if ready:
+                return True
+            sleep(0.02)
+        return False
 
     ## @brief 中断全部采集线程并清空实例，允许下一轮重新拉起
     #  @return 无

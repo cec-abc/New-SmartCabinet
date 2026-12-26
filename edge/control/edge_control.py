@@ -248,7 +248,7 @@ class EdgeControl(BaseService, SignalSink, ICaptureSink, IRecognitionSink, IFram
         ## @brief 汇总去重策略：first=重复货位保留首条；best_confidence=取高置信度
         self._dedupStrategy: str = dedupStrategy
 
-    ## @brief 生命周期初始化：只初始化模块，不启采集/识别线程（D-02）
+    ## @brief 生命周期初始化：初始化模块并前置拉起在线路常驻采集线程
     #  @return 无
     def init(self) -> None:
         self._wiring.initializeModules()

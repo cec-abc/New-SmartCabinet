@@ -377,20 +377,28 @@ class AssemblyParts:
     probeReadFrameDuringCapture: bool = False
 
 
-## @brief 系统初始化：只初始化模块，不启采集/识别线程
+## @brief 系统初始化：初始化模块并提前拉起在线路常驻采集线程，避免首轮请求触发相机 open
 #  @param usb 采集门面
 #  @param recognition 识别门面
 #  @param logStarter 日志消费者启动器
 #  @param logger 日志器
+#  @param onlineWorkerProbe 在线worker探针；须在usb.init()探测后才求值，None表示全部
 #  @return 无
 def initializeModules(usb: UsbController, recognition: RecognitionController,
-                      logStarter: Callable[[], None], logger: ILogger) -> None:
+                      logStarter: Callable[[], None], logger: ILogger,
+                      onlineWorkerProbe: Callable[[], list[int]] | None = None) -> None:
     logStarter()
     usb.init()
     reportCameraProbeSummary(usb, logger)
     ## 链路启动前完成相机预热，避免首轮请求读到曝光未稳定的帧
     usb.prepareCapture()
     recognition.init()
+    ## 开机即拉起在线路常驻采集worker：相机句柄保持打开、空闲期零抓帧，
+    #   首轮请求走 setRequestId 直接取帧，不再触发 2s 级 DSHOW open
+    onlineIds = onlineWorkerProbe() if onlineWorkerProbe is not None else None
+    usb.startCapture(workerIds=onlineIds)
+    ## 同步等常驻worker完成open与定焦，链路UP前相机已就绪，首帧请求不再等2s级open
+    usb.waitCaptureReady()
 
 
 ## @brief 打印一行相机探测摘要；现场没接相机时给一句明白话，不再刷图像处理库的原生警告
@@ -815,6 +823,7 @@ def buildSystem(parts: AssemblyParts) -> EdgeControl:
     bindFastOfflineFailure(control, parts)
     wiring.initializeModules = partial(
         initializeModules, usb, recognition, parts.logStarter, parts.logger,
+        onlineWorkerProbe=partial(onlineWorkerIds, parts),
     )
     wiring.startLink = partial(parts.linkStarter, tcp)
     wiring.startCapture = partial(startCaptureWithoutRequest, usb)
