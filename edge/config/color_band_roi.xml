@@ -5,7 +5,7 @@
       <roi x1="1029" y1="590" x2="1228" y2="603" />
     </position>
     <position id="01-02" isCalibration="1">
-      <roi x1="1159" y1="528" x2="1337" y2="547" />
+      <roi x1="1159" y1="522" x2="1317" y2="548" />
     </position>
     <position id="01-03" isCalibration="1">
       <roi x1="1029" y1="590" x2="1228" y2="603" />
@@ -70,7 +70,7 @@
   </camera>
   <camera workerId="2" cameraIndex="2">
     <position id="01-22" isCalibration="1">
-      <roi x1="906" y1="679" x2="1094" y2="692" />
+      <roi x1="909" y1="661" x2="1086" y2="686" />
     </position>
     <position id="01-23" isCalibration="1">
       <roi x1="720" y1="250" x2="1001" y2="287" />
