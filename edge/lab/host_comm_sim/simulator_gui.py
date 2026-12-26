@@ -73,8 +73,6 @@ class SimulatorApp:
         self._requestSeq = 0
         self._autoJob: str | None = None
         self._autoFirstPending: bool = True
-        self._lastPeriodicFrame: dict[str, object] | None = None
-        self._lastAckFrame: dict[str, object] | None = None
         self._buildWindow()
         self._buildConnectBar()
         self._buildRequestBar()
@@ -475,10 +473,8 @@ class SimulatorApp:
             return
         frameType = str(frame.get("type", ""))
         if frameType == FRAME_TYPE_PERIODIC:
-            self._lastPeriodicFrame = frame
             self._showPeriodic(frame, event.raw)
         elif frameType == FRAME_TYPE_RECOGNIZE_ACK:
-            self._lastAckFrame = frame
             self._showAck(frame, event.raw)
 
     ## @brief 原样显示周期帧：字段值与原始帧都来自收到的数据

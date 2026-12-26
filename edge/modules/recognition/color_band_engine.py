@@ -3,7 +3,7 @@
 设计要点（低耦合）：
 - 实现 RecognitionWorker 所需的局部协议 recognizeFrameByWorker(image, workerId)
 - 只依赖 color_band_roi 核心、color_band_roi.xml、mapping.xml、color_palette.xml
-- 不依赖老五点圆心几何、白名单、圆盘采样；老 ColorRingEngine 保留可回退
+- 不依赖老五点圆心几何、白名单、圆盘采样
 - 对外三态判据：
     none       = 五色序列在mapping命中本货位
     misplaced  = 未命中本货位 且 有可信五色窗口或足够完整的色环结构
@@ -22,6 +22,8 @@ from edge.infra.mapping_loader import MappingLoader, MappingTable
 from edge.interfaces.i_camera import FrameImage
 from edge.interfaces.i_logger import ILogger
 from edge.modules.recognition.color_band_roi import (
+    DEFAULT_GRAY_SAT_HARD_MAX,
+    DEFAULT_LOW_S,
     ColorBandRoiConfig,
     ColorBandRoiResult,
     _buildMappingIndex,
@@ -60,6 +62,8 @@ MISPLACED_MIN_WINDOW_CONFIDENCE: float = 0.40
 MISPLACED_MIN_RUNS_WITHOUT_WINDOW: int = 4
 ## @brief 放错判据：无完整五色窗口时至少需要的内部灰隔数（不含首尾背景）
 MISPLACED_MIN_INNER_SEPARATORS: int = 3
+## @brief 放错判据：无完整五色窗口时有效色段置信度下限，排除黑底噪声凑数
+DEFAULT_MIN_STRUCTURE_CONFIDENCE: float = 0.30
 ## @brief 默认图像解码标志
 FALLBACK_IMREAD_COLOR: int = 1
 ## @brief 默认BGR转HSV标志
@@ -124,15 +128,26 @@ class ColorBandEngine:
                  logger: ILogger | None = None,
                  scanWindow: int = DEFAULT_SCAN_WINDOW,
                  scanStep: int = DEFAULT_SCAN_STEP,
-                 graySatRatio: float = DEFAULT_GRAY_SAT_RATIO) -> None:
+                 graySatRatio: float = DEFAULT_GRAY_SAT_RATIO,
+                 lowS: int | None = None,
+                 graySatHardMax: int | None = None,
+                 minStructureConfidence: float = DEFAULT_MIN_STRUCTURE_CONFIDENCE) -> None:
+        #  @param lowS 低饱和阈值注入；None 用默认，抬高可排除黑色哑光底反光
+        #  @param graySatHardMax 灰色硬阈值注入；None 用默认，抬高可排除黑色哑光底反光
+        #  @param minStructureConfidence 放错结构判据的色段置信度下限，排除低置信噪声凑数
         self._configDir: str = configDir
         self._logger: ILogger | None = logger
+        ## 黑底排除阈值按构造注入；哑光黑底反光S约20~55，现场抬高以排除为有效色段
         self._roiConfig: ColorBandRoiConfig = ColorBandRoiConfig(
             direction='自动',
             scanWindow=scanWindow,
             scanStep=scanStep,
             graySatRatio=graySatRatio,
+            lowS=DEFAULT_LOW_S if lowS is None else lowS,
+            graySatHardMax=DEFAULT_GRAY_SAT_HARD_MAX if graySatHardMax is None else graySatHardMax,
         ).normalized()
+        ## @brief 放错结构判据的色段置信度下限（构造注入）
+        self._minStructureConfidence: float = minStructureConfidence
         self._palette: ColorPalette | None = None
         self._mapping: MappingTable | None = None
         self._mappingIndex: Any = None
@@ -267,8 +282,9 @@ class ColorBandEngine:
 
     ## @brief 三态判据（对外协议只有none/misplaced/missing三种）
     #  @details 1) 五色滑窗反查到当前货位position的候选→none，tool_id填该货位工具号；
-    #           2) 未命中本货位且结构可信（有高置信完整五色窗口，或足够有效色段加内部灰隔）
-    #              →放错，tool_id留空；仅当可信窗口候选指向唯一工具号时填detected_tool_id；
+    #           2) 未命中本货位且结构可信（有高置信完整五色窗口，或足够有效色段加内部灰隔
+    #              且色段置信度中位数达下限）→放错，tool_id留空；仅当可信窗口候选指向唯一
+    #              工具号时填detected_tool_id；
     #           3) 其余（纯黑底/色段或内部灰隔不足/候选冲突）→没有工具。
     #  @param result 色带ROI识别结果
     #  @param position 当前货位号
@@ -290,11 +306,14 @@ class ColorBandEngine:
             window for window in result.windows
             if window.confidence >= MISPLACED_MIN_WINDOW_CONFIDENCE
         ]
-        strongStructure = bool(strongWindows) or (
+        confidence = _resultConfidence(result)
+        ## 结构判据要求色段本身够可信，避免黑底低置信噪声凑够段数与灰隔误报放错
+        credibleStructure = (
             len(result.runs) >= MISPLACED_MIN_RUNS_WITHOUT_WINDOW
+            and confidence >= self._minStructureConfidence
             and _innerSeparatorCount(result) >= MISPLACED_MIN_INNER_SEPARATORS
         )
-        confidence = _resultConfidence(result)
+        strongStructure = bool(strongWindows) or credibleStructure
         if not strongStructure:
             return ALERT_MISSING, confidence, "", ""
         ## 放错时只从可信五色窗口上报识别出的工具号，且候选唯一才报，抑制通配码抖动

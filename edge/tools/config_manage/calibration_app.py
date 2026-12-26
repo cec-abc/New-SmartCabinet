@@ -741,8 +741,9 @@ def applyFrameSettings(capture: Any, frameWidth: int, frameHeight: int,
         capture.set(cv2.CAP_PROP_FRAME_WIDTH, frameWidth)
     if math.isfinite(frameHeight) and frameHeight > NUMERIC_MIN:
         capture.set(cv2.CAP_PROP_FRAME_HEIGHT, frameHeight)
-    if normalizeFourcc(frameFourcc):
-        fourccCode: int = int(cv2.VideoWriter_fourcc(*normalizeFourcc(frameFourcc)))
+    fourccText = normalizeFourcc(frameFourcc)
+    if fourccText:
+        fourccCode: int = int(cv2.VideoWriter_fourcc(*fourccText))
         capture.set(cv2.CAP_PROP_FOURCC, fourccCode)
 
 
@@ -1238,12 +1239,6 @@ def buildColorBandRoiXml(
     return root
 
 
-## @brief 写入色带ROI定位；先写临时文件自检通过再原子替换
-#  @param path 色带ROI定位路径
-#  @param locations 色带ROI定位字典
-#  @param referenceWidth 参考图宽
-#  @param referenceHeight 参考图高
-#  @param calibrationFlags 各库位标定标志；缺省时全部按未标定处理
 ## @brief 写出格式化 XML 文件
 #  @param root ElementTree 根节点
 #  @param path 目标路径
@@ -1255,6 +1250,12 @@ def writeXmlFile(root: ET.Element, path: Path) -> None:
     )
 
 
+## @brief 写入色带ROI定位；先写临时文件自检通过再原子替换
+#  @param path 色带ROI定位路径
+#  @param locations 色带ROI定位字典
+#  @param referenceWidth 参考图宽
+#  @param referenceHeight 参考图高
+#  @param calibrationFlags 各库位标定标志；缺省时全部按未标定处理
 def writeColorBandRoiLocations(
     path: Path,
     locations: dict[tuple[str, int], tuple[int, int, int, int]],

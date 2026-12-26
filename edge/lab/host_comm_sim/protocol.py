@@ -17,13 +17,6 @@ FRAME_TYPE_PERIODIC: str = "periodic"
 FRAME_TYPE_RECOGNIZE_REQ: str = "recognize_req"
 ## @brief 上行识别应答帧型
 FRAME_TYPE_RECOGNIZE_ACK: str = "recognize_ack"
-## @brief 下位机关柜应答帧型（本模拟器不产生，仅用于展示上位机可识别集合）
-FRAME_TYPE_CLOSE_ACK: str = "close_ack"
-
-## @brief 上位机可识别的上行帧型全集（其它帧型会被上位机丢弃并计数）
-RECOGNIZED_UPLINK_TYPES: frozenset[str] = frozenset(
-    {FRAME_TYPE_PERIODIC, FRAME_TYPE_RECOGNIZE_ACK, FRAME_TYPE_CLOSE_ACK},
-)
 
 ## @brief 8 路摄像头编号，顺序即物理编号
 CAMERA_IDS: tuple[str, ...] = tuple(f"CAM{index}" for index in range(1, 9))
@@ -43,10 +36,6 @@ ACK_ITEM_FIELDS: frozenset[str] = frozenset(
     {"position", "tool_id", "confidence", "alert_type", "detected_tool_id"},
 )
 
-## @brief 边缘机上报的软件版本号（对齐 app_init.py 的 SOFTWARE_VERSION）
-SOFTWARE_VERSION: str = "edge-0.1.0"
-## @brief 周期帧发送间隔秒数（对齐 config.ini 的 heart_interval_sec）
-HEART_INTERVAL_SEC: float = 3.0
 ## @brief 紧凑 JSON 分隔符，与上位机 QJsonDocument::Compact 同形
 COMPACT_SEPARATORS: tuple[str, str] = (",", ":")
 ## @brief 上位机接收单帧硬上限字节数

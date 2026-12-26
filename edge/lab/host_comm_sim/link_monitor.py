@@ -239,7 +239,7 @@ class LinkMonitor:
                     parsed = decodeFrame(raw)
                     frameType = parsed.get("type", "未知帧型")
                     note = f"收到 {frameType}"
-                except (ValueError, UnicodeDecodeError) as error:
+                except ValueError as error:
                     note = f"收到无法解析的帧: {error}"
                 self._push(LinkEvent(EVENT_RECEIVED, "", note, raw, parsed))
 

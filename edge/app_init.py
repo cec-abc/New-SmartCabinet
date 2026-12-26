@@ -61,8 +61,8 @@ from edge.interfaces.i_sinks import DecodedSignal, ICaptureSink
 from edge.interfaces.i_socket import ISocket
 from edge.modules.recognition.color_band_engine import ColorBandEngine
 from edge.modules.recognition.recognition_controller import RecognitionController
-from edge.modules.tcp.tcp_comm import TcpComm
-from edge.modules.tcp.tcp_control_layer import LINK_UP, TcpControlLayer
+from edge.modules.tcp.tcp_comm import LINK_UP, TcpComm
+from edge.modules.tcp.tcp_control_layer import TcpControlLayer
 from edge.modules.tcp.tcp_socket import TcpSocket
 from edge.modules.usb.usb_camera_device import (
     FRAME_SOURCE_CAMERA,
@@ -138,8 +138,6 @@ MIN_CAMERA_INDEX_COUNT: int = 1
 MAX_CAMERA_INDEX_COUNT: int = 10
 ## @brief 相机索引配置项名称
 CAMERA_INDICES_KEY: str = "camera_indices"
-## @brief 对照表工作线程编号的下界，编号从 1 起
-MIN_WORKER_ID: int = 1
 ## @brief 双摄一组的相机台数
 DUAL_CAMERA_PAIR_SIZE: int = 2
 ## @brief 汇总去重策略配置项名称
@@ -1413,10 +1411,10 @@ class RecognitionInputs:
     dedupStrategy: str = DEFAULT_DEDUP_STRATEGY
 
 
-## @brief 读采集布局：目录、相机索引、采集模式与帧来源，判定最终模式并把目录补足到线程数
+## @brief 读采集布局：目录、相机索引、采集模式，判定最终模式并把目录补足到线程数
 #  @param config 配置读取门面（注入）
 #  @return 解析好的采集布局
-#  @raises EdgeError 帧来源非法、采集模式非法或索引个数越界时抛出，code=CONFIG
+#  @raises EdgeError 采集模式非法或索引个数越界时抛出，code=CONFIG
 def readCaptureLayout(config: IConfig) -> CaptureLayout:
     logDir = resolveConfigPath(str(config.get("log", "dir")))
     configuredCaptureDirs = [
@@ -1427,7 +1425,7 @@ def readCaptureLayout(config: IConfig) -> CaptureLayout:
         resolveConfigPath(item)
         for item in normalizePathList(config.get("recognition", "save_dirs"))
     ]
-    ## 相机配置：索引、模式、帧来源三项决定单摄/双摄与是否真取帧
+    ## 相机配置：索引、层模式与采集模式决定单摄/双摄分组
     cameraIndices = normalizeCameraIndices(config.get("usb", CAMERA_INDICES_KEY))
     layerMode = str(config.get("usb", LAYER_MODE_KEY, default=LAYER_MODE_MULTI))
     if layerMode not in LAYER_MODES:
@@ -1589,10 +1587,10 @@ def buildRecognitionInputs(config: IConfig, layout: CaptureLayout,
     )
 
 
-## @brief 强制装配色环识别引擎；生产代码只允许 colorRing 一种算法
+## @brief 装配 ROI 色带识别引擎；生产代码只允许色带 ROI 一种算法
 #  @param config 配置读取门面（注入）
 #  @param infra 运行基础设施
-#  @param inputs 识别侧装配输入（保留签名兼容，当前不参与色环引擎构造）
+#  @param inputs 识别侧装配输入（保留签名兼容，当前不参与色带引擎构造）
 #  @return 识别引擎实例
 def buildRecognitionEngine(config: IConfig, infra: Infrastructure,
                            inputs: RecognitionInputs) -> IRecognitionEngine:
@@ -1601,6 +1599,13 @@ def buildRecognitionEngine(config: IConfig, infra: Infrastructure,
     scanWindow = readInt(config, "recognition", "color_band_scan_window", 10)
     scanStep = readInt(config, "recognition", "color_band_scan_step", 2)
     graySatRatio = readFloat(config, "recognition", "color_band_gray_sat_ratio", 0.80)
+    ## 黑底排除阈值按配置注入：哑光黑底反光S可达50~55，真色标最低约73，抬到60留出裕度
+    lowS = readInt(config, "recognition", "color_band_low_s", 60)
+    graySatHardMax = readInt(config, "recognition", "color_band_gray_sat_hard_max", 60)
+    ## 放错结构判据色段置信度下限：排除黑底低置信噪声凑数，真色标0.9+不受影响
+    minStructureConfidence = readFloat(
+        config, "recognition", "color_band_min_structure_confidence", 0.30,
+    )
     configDir = str(config.get(
         "recognition", COLOR_RING_CONFIG_DIR_KEY,
         default=DEFAULT_COLOR_RING_CONFIG_DIR,
@@ -1611,6 +1616,9 @@ def buildRecognitionEngine(config: IConfig, infra: Infrastructure,
         scanWindow=scanWindow,
         scanStep=scanStep,
         graySatRatio=graySatRatio,
+        lowS=lowS,
+        graySatHardMax=graySatHardMax,
+        minStructureConfidence=minStructureConfidence,
     )
 
 
