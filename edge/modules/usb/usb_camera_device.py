@@ -12,6 +12,12 @@ from edge.exceptions import EdgeError, ErrorCode
 from edge.interfaces.i_camera import CameraStatus, FrameImage, ICameraDevice
 from edge.interfaces.i_camera_focus import ICameraFocus
 from edge.interfaces.i_logger import ILogger
+from edge.modules.usb.dshow_timeshare_backend import (
+    DEFAULT_TIMESHARE_HEIGHT,
+    DEFAULT_TIMESHARE_WIDTH,
+    WINDOWS_DSHOW_TIMESHARE,
+    DshowTimeshareCapture,
+)
 
 ## @file edge/modules/usb/usb_camera_device.py
 ## @brief USB 摄像头设备与工厂：按地址形态选后端，对焦指令收敛在设备层
@@ -150,6 +156,10 @@ class CameraDevice(ICameraDevice, ICameraFocus):
     #  @param reachabilityProbe 可达性探测回调，为空表示不探测，设备可达性无法确认
     #  @param addressResolver 地址重解析回调；热插拔后按稳定身份重新找当前设备地址
     #  @param frameSource 帧来源，固定 camera
+    #  @param frameWidth 请求的采集宽度；0 表示用驱动默认档
+    #  @param frameHeight 请求的采集高度；0 表示用驱动默认档
+    #  @param frameFourcc 请求的采集编码四字符；空串表示用驱动默认档
+    #  @param timeshareIndexes Windows分时轮转的在线DSHOW索引列表；空表示走常规cv2
     #  @return 无
     def __init__(self, deviceAddr: str, backend: str, frameReader: FrameReader | None,
                  logger: ILogger | None = None,
@@ -159,7 +169,8 @@ class CameraDevice(ICameraDevice, ICameraFocus):
                  frameSource: str = FRAME_SOURCE_CAMERA,
                  frameWidth: int = 0,
                  frameHeight: int = 0,
-                 frameFourcc: str = "") -> None:
+                 frameFourcc: str = "",
+                 timeshareIndexes: list[int] | None = None) -> None:
         ## @brief 设备地址
         self._deviceAddr: str = deviceAddr
         ## @brief 后端标识
@@ -182,6 +193,10 @@ class CameraDevice(ICameraDevice, ICameraFocus):
         self._frameHeight: int = frameHeight
         ## @brief 请求的视频编码四字符（MJPG/YUY2）；空串表示不设置、用驱动默认档
         self._frameFourcc: str = frameFourcc
+        ## @brief Windows分时轮转的在线DSHOW索引列表；非空且平台为Windows时启用分时代理
+        self._timeshareIndexes: list[int] = (
+            list(timeshareIndexes) if WINDOWS_DSHOW_TIMESHARE and timeshareIndexes else []
+        )
         ## @brief 真实采集句柄
         self._capture: Any | None = None
         ## @brief 是否已打开
@@ -278,6 +293,16 @@ class CameraDevice(ICameraDevice, ICameraFocus):
             raise EdgeError(
                 ErrorCode.CAPTURE, f"真实采集需要数字索引: {targetAddr}",
             ) from error
+        ## Windows分时轮转：注入虚拟采集句柄，读帧时经常驻graph串行Run/Stop，
+        #  分辨率由常驻服务启动参数统一设定，定焦仍走临时cv2句柄（已实测可共存）
+        if self._timeshareIndexes:
+            self.releaseDeviceCapture()
+            self._capture = DshowTimeshareCapture(
+                index, self._timeshareIndexes,
+                self._frameWidth or DEFAULT_TIMESHARE_WIDTH,
+                self._frameHeight or DEFAULT_TIMESHARE_HEIGHT,
+            )
+            return
         ## 打开相机这一小段压掉图像处理库的原生日志，没接相机时也不刷屏
         with quietImageLibraryLog():
             capture = openImageCapture(imageLibrary, index, "CAP_DSHOW")
@@ -574,8 +599,9 @@ class CameraDevice(ICameraDevice, ICameraFocus):
             ## 上层持有真实采集句柄时由上层写属性，设备层不再另开句柄
             self._focusPropertySetter(propertyId, value)
             return
-        if self._capture is not None:
-            ## 已经握着真实采集句柄，直接写它，避免对同一路相机再开一个句柄
+        if self._capture is not None and not getattr(self._capture, "isTimeshare", False):
+            ## 已经握着真实采集句柄，直接写它，避免对同一路相机再开一个句柄；
+            #  分时虚拟句柄没有 set()，留给下方临时cv2句柄下发（已实测与常驻graph共存）
             if not bool(self._capture.set(propertyId, value)):
                 raise EdgeError(ErrorCode.CAPTURE, f"{controlName}指令下发失败: {self._deviceAddr}")
             return
@@ -624,6 +650,10 @@ class CameraFactory:
     #  @param reachabilityProbe 可达性探测回调，为空表示不探测
     #  @param addressResolver 地址重解析回调，为空表示固定地址
     #  @param frameSource 帧来源，固定 camera
+    #  @param frameWidth 请求的采集宽度；0 表示用驱动默认档
+    #  @param frameHeight 请求的采集高度；0 表示用驱动默认档
+    #  @param frameFourcc 请求的采集编码四字符；空串表示用驱动默认档
+    #  @param timeshareIndexes Windows分时轮转的在线DSHOW索引列表；空表示走常规cv2
     #  @return 摄像头设备实例
     @staticmethod
     def createDevice(deviceAddr: str, frameReader: FrameReader | None,
@@ -634,7 +664,8 @@ class CameraFactory:
                     frameSource: str = FRAME_SOURCE_CAMERA,
                     frameWidth: int = 0,
                     frameHeight: int = 0,
-                    frameFourcc: str = "") -> CameraDevice:
+                    frameFourcc: str = "",
+                    timeshareIndexes: list[int] | None = None) -> CameraDevice:
         ## RK3588/麒麟：数字索引按 /dev/videoN 处理；Windows：数字索引走 DSHOW
         isIndex = bool(deviceAddr) and all(char in INDEX_CHARS for char in deviceAddr)
         isLinux = sys.platform.startswith("linux")
@@ -645,5 +676,5 @@ class CameraFactory:
         return CameraDevice(
             deviceAddr, backend, frameReader, logger, focusPropertySetter,
             reachabilityProbe, addressResolver, frameSource, frameWidth, frameHeight,
-            frameFourcc,
+            frameFourcc, timeshareIndexes,
         )

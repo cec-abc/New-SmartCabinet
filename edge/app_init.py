@@ -64,6 +64,7 @@ from edge.modules.recognition.recognition_controller import RecognitionControlle
 from edge.modules.tcp.tcp_comm import LINK_UP, TcpComm
 from edge.modules.tcp.tcp_control_layer import TcpControlLayer
 from edge.modules.tcp.tcp_socket import TcpSocket
+from edge.modules.usb.dshow_timeshare_backend import WINDOWS_DSHOW_TIMESHARE
 from edge.modules.usb.usb_camera_device import (
     FRAME_SOURCE_CAMERA,
     CameraFactory,
@@ -928,12 +929,36 @@ def defaultStamp() -> str:
         return str(STAMP_SEQUENCE).zfill(STAMP_SEQUENCE_DIGITS)
 
 
+## @brief 探测给定DSHOW索引中实际可打开的相机索引；用完立即释放，不占句柄
+#  @param imageLibrary 图像处理库模块
+#  @param indexes 候选DSHOW索引
+#  @return 实际存在的索引列表
+def _probeDshowIndexes(imageLibrary: Any, indexes: Sequence[int]) -> list[int]:
+    backend = getattr(imageLibrary, "CAP_DSHOW", 0)
+    result: list[int] = []
+    for index in indexes:
+        cap = None
+        try:
+            cap = imageLibrary.VideoCapture(index, backend)
+            if cap.isOpened():
+                result.append(index)
+        except Exception:
+            continue
+        finally:
+            if cap is not None:
+                cap.release()
+    return result
+
+
 ## @brief 按相机索引顺序创建设备列表（只走真实相机取帧）
 #  @param cameraAddresses 已解析的设备地址：Windows数字索引或Linux固定路径
 #  @param logger 可选日志器，设备层用它记对焦下发说明
 #  @param frameWidth 请求的采集宽度；0 表示用相机驱动默认档
 #  @param frameHeight 请求的采集高度；0 表示用相机驱动默认档
 #  @param frameFourcc 请求的视频编码（MJPG/YUY2）；空串表示用驱动默认档
+#  @param frameProfiles 逐路采集档位；None 时按 frameWidth/Height/Fourcc 统一
+#  @param addressResolvers 逐路地址重解析回调；None 表示固定地址
+#  @param timeshareIndexes Windows分时轮转的在线索引列表；空表示不启用
 #  @return 设备列表
 def buildCameraDevices(cameraAddresses: Sequence[str],
                        logger: ILogger | None = None,
@@ -943,7 +968,8 @@ def buildCameraDevices(cameraAddresses: Sequence[str],
                        frameProfiles: Sequence[tuple[int, int, str]]
                        | None = None,
                        addressResolvers: Sequence[Callable[[], str] | None]
-                       | None = None) -> list[ICameraDevice]:
+                       | None = None,
+                       timeshareIndexes: list[int] | None = None) -> list[ICameraDevice]:
     profiles: Sequence[tuple[int, int, str]] = (
         frameProfiles
         if frameProfiles is not None
@@ -962,6 +988,7 @@ def buildCameraDevices(cameraAddresses: Sequence[str],
             frameWidth=profileWidth,
             frameHeight=profileHeight,
             frameFourcc=profileFourcc,
+            timeshareIndexes=timeshareIndexes,
         ))
     return devices
 
@@ -1570,11 +1597,29 @@ def buildRecognitionInputs(config: IConfig, layout: CaptureLayout,
         )
         for binding, address in zip(bindings, cameraAddresses)
     ]
+    ## Windows分时轮转开关：仅 Windows 平台生效，Linux/麒麟恒忽略；
+    #  只给实际绑定且DSHOW枚举存在的索引建常驻graph，读帧串行Run/Stop保住1080p
+    timeshareIndexes: list[int] = []
+    if WINDOWS_DSHOW_TIMESHARE and readInt(
+        config, "usb", "timeshare_mode", default=1,
+    ) == 1:
+        boundIndexes = sorted({
+            int(addr) for addr in cameraAddresses if str(addr).isdigit()
+        })
+        presentIndexes = _probeDshowIndexes(imageLibrary, boundIndexes)
+        timeshareIndexes = presentIndexes
+        if timeshareIndexes:
+            infra.logManager.info(
+                MODULE_NAME,
+                f"Windows分时轮转已启用：DSHOW索引{timeshareIndexes}，"
+                "常驻graph串行Run/Stop",
+            )
     cameraDevices = buildCameraDevices(
         cameraAddresses, infra.logManager,
         frameWidth=frameWidth, frameHeight=frameHeight,
         frameProfiles=frameProfiles,
         addressResolvers=addressResolvers,
+        timeshareIndexes=timeshareIndexes,
     )
     cameraStatus = CameraStatusHandle()
     captureTrigger = CaptureTrigger()
