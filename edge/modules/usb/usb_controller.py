@@ -306,6 +306,7 @@ class UsbController(BaseService):
     #  @return 无
     def _probeIdentityPresence(self) -> None:
         for device in self._cameraDevices:
+            ## 身份巡检只查USB枚举、不打开cv2句柄，分时代理下同样执行以保住拔线检测
             probe = getattr(device, "probeIdentityPresence", None)
             if not callable(probe):
                 continue
@@ -320,6 +321,9 @@ class UsbController(BaseService):
     #        在线路的拔线检测由_probeIdentityPresence在采集期执行，不在此处抢句柄
     def _probeActiveDevices(self) -> None:
         for device in self._cameraDevices:
+            ## 分时托管路由常驻服务自行保活与重建，巡检不再用cv2临时打开抢设备
+            if bool(getattr(device, "isTimeshareManaged", lambda: False)()):
+                continue
             status = device.getStatus()
             if not bool(status.get("commOk", True)):
                 ## 已离线：尝试打开并读一帧，成功才恢复通信状态

@@ -87,6 +87,8 @@ static IPin* getPin(IBaseFilter* f, PIN_DIRECTION dir) {
     return NULL;
 }
 
+static wchar_t g_devicePaths[11][512];  // 每路启动时锁定的DevicePath，重建时按路径精确匹配
+
 static IBaseFilter* sourceAtDshowIndex(int targetIdx) {
     ICreateDevEnum* de = NULL;
     CoCreateInstance(CLSID_SystemDeviceEnum, NULL, CLSCTX_INPROC_SERVER, IID_ICreateDevEnum, (void**)&de);
@@ -97,17 +99,23 @@ static IBaseFilter* sourceAtDshowIndex(int targetIdx) {
     IMoniker* mk = NULL;
     int idx = 0;
     IBaseFilter* result = NULL;
+    bool haveLockedPath = (g_devicePaths[targetIdx][0] != L'\0');
     while (SUCCEEDED(em->Next(1, &mk, NULL))) {
-        if (idx == targetIdx) {
-            IPropertyBag* bag = NULL;
-            if (SUCCEEDED(mk->BindToStorage(0, 0, IID_PPV_ARGS(&bag))) && bag) {
-                VARIANT dp; VariantInit(&dp);
-                if (SUCCEEDED(bag->Read(L"DevicePath", &dp, 0)) && dp.bstrVal) {
-                    fprintf(stderr, "  sourceAtDshowIndex(%d) path=%ls\n", targetIdx, dp.bstrVal);
-                    VariantClear(&dp);
-                }
-                bag->Release();
+        IPropertyBag* bag = NULL;
+        wchar_t curPath[512] = {0};
+        if (SUCCEEDED(mk->BindToStorage(0, 0, IID_PPV_ARGS(&bag))) && bag) {
+            VARIANT dp; VariantInit(&dp);
+            if (SUCCEEDED(bag->Read(L"DevicePath", &dp, 0)) && dp.bstrVal) {
+                wcsncpy(curPath, dp.bstrVal, 511);
+                VariantClear(&dp);
             }
+            bag->Release();
+        }
+        bool match = haveLockedPath
+            ? (wcscmp(curPath, g_devicePaths[targetIdx]) == 0)
+            : (idx == targetIdx);
+        if (match) {
+            if (!haveLockedPath) wcsncpy(g_devicePaths[targetIdx], curPath, 511);
             mk->BindToObject(NULL, NULL, IID_IBaseFilter, (void**)&result);
             mk->Release();
             break;
@@ -121,12 +129,24 @@ static IBaseFilter* sourceAtDshowIndex(int targetIdx) {
 
 static int g_width = 1920, g_height = 1080;
 
+// 释放单路常驻graph及其回调/缓冲/事件，供失败回滚与超时重建使用
+static void releaseGraph(CamGraph& g) {
+    if (g.mc) { g.mc->Release(); g.mc = NULL; }
+    if (g.graph) { g.graph->Release(); g.graph = NULL; }
+    EnterCriticalSection(&g_cs);
+    if (g.cb) { delete g.cb; g.cb = NULL; }
+    if (g.buf) { delete[] g.buf; g.buf = NULL; }
+    g.frameLen = 0;
+    LeaveCriticalSection(&g_cs);
+    if (g.frameEvent) { CloseHandle(g.frameEvent); g.frameEvent = NULL; }
+}
+
 static bool buildGraph(int idx, CamGraph& g) {
     g.idx = idx;
     HRESULT hr = CoCreateInstance(CLSID_FilterGraph, NULL, CLSCTX_INPROC_SERVER, IID_IGraphBuilder, (void**)&g.graph);
-    if (FAILED(hr)) { fprintf(stderr, "  CoCreateInstance failed 0x%08x\n", hr); return false; }
+    if (FAILED(hr)) { fprintf(stderr, "  CoCreateInstance failed 0x%08x\n", hr); releaseGraph(g); return false; }
     IBaseFilter* src = sourceAtDshowIndex(idx);
-    if (!src) { fprintf(stderr, "  sourceAtDshowIndex(%d) failed\n", idx); return false; }
+    if (!src) { fprintf(stderr, "  sourceAtDshowIndex(%d) failed\n", idx); releaseGraph(g); return false; }
     g.graph->AddFilter(src, L"src");
 
     IPin* srcOut = getPin(src, PINDIR_OUTPUT);
@@ -170,17 +190,42 @@ static bool buildGraph(int idx, CamGraph& g) {
     IPin* grabOut = getPin(grabF, PINDIR_OUTPUT);
     IPin* nullIn = getPin(nullF, PINDIR_INPUT);
     hr = g.graph->Connect(srcOut, grabIn);
-    if (FAILED(hr)) { fprintf(stderr, "  idx=%d Connect(src->grab) failed hr=0x%08x\n", idx, hr); return false; }
+    if (FAILED(hr)) {
+        fprintf(stderr, "  idx=%d Connect(src->grab) failed hr=0x%08x\n", idx, hr);
+        grab->SetCallback(NULL, 0);
+        grab->Release(); grabF->Release(); nullF->Release(); src->Release();
+        if (srcOut) srcOut->Release();
+        if (grabIn) grabIn->Release();
+        if (grabOut) grabOut->Release();
+        if (nullIn) nullIn->Release();
+        releaseGraph(g);
+        return false;
+    }
     hr = g.graph->Connect(grabOut, nullIn);
-    if (FAILED(hr)) { fprintf(stderr, "  idx=%d Connect(grab->null) failed hr=0x%08x\n", idx, hr); return false; }
-    g.graph->QueryInterface(IID_IMediaControl, (void**)&g.mc);
+    if (FAILED(hr)) {
+        fprintf(stderr, "  idx=%d Connect(grab->null) failed hr=0x%08x\n", idx, hr);
+        grab->SetCallback(NULL, 0);
+        grab->Release(); grabF->Release(); nullF->Release(); src->Release();
+        if (srcOut) srcOut->Release();
+        if (grabIn) grabIn->Release();
+        if (grabOut) grabOut->Release();
+        if (nullIn) nullIn->Release();
+        releaseGraph(g);
+        return false;
+    }
+    hr = g.graph->QueryInterface(IID_IMediaControl, (void**)&g.mc);
     grab->Release(); grabF->Release(); nullF->Release(); src->Release();
     if (srcOut) srcOut->Release();
     if (grabIn) grabIn->Release();
     if (grabOut) grabOut->Release();
     if (nullIn) nullIn->Release();
-    fprintf(stderr, "  idx=%d graph ready connect hr=0x%08x\n", idx, hr);
-    return S_OK == hr;
+    if (FAILED(hr) || g.mc == NULL) {
+        fprintf(stderr, "  idx=%d QueryInterface(IMediaControl) failed hr=0x%08x\n", idx, hr);
+        releaseGraph(g);
+        return false;
+    }
+    fprintf(stderr, "  idx=%d graph ready\n", idx);
+    return true;
 }
 
 int main(int argc, char** argv) {
@@ -219,28 +264,43 @@ int main(int argc, char** argv) {
         int idx = atoi(line + 1);
         if (idx < 1 || idx > maxIdx || graphs[idx].graph == NULL) { printf("ERR bad_idx\n"); fflush(stdout); continue; }
         CamGraph& g = graphs[idx];
-        EnterCriticalSection(&g_cs);
-        g.frameLen = 0;
-        ResetEvent(g.frameEvent);
-        LeaveCriticalSection(&g_cs);
-        DWORD t0 = GetTickCount64();
-        HRESULT hr = g.mc->Run();
-        DWORD runMs = GetTickCount64() - t0;
-        DWORD wait = WaitForSingleObject(g.frameEvent, 2000);
-        DWORD runToFrame = GetTickCount64() - t0;
-        // 首帧到手立即Stop释放USB等时带宽给下一路（Pause无法释放带宽，已实测）
-        DWORD tStop = GetTickCount64();
-        g.mc->Stop();
-        DWORD stopMs = GetTickCount64() - tStop;
-        DWORD total = GetTickCount64() - t0;
-        // 只拷本路缓冲，出锁再写stdout，避免持锁做管道IO
         static BYTE outBuf[MAX_BYTES];
         long flen = 0;
-        if (wait == WAIT_OBJECT_0) {
+        HRESULT hr = S_OK;
+        DWORD wait = WAIT_TIMEOUT, runMs = 0, runToFrame = 0, stopMs = 0, total = 0;
+        // 最多尝试2次：Run超时重建该路graph重新协商（按固定DevicePath绑定，不串设备）；
+        // 单次等待800ms，最坏2*800ms低于5秒聚合窗口
+        for (int attempt = 0; attempt < 2; attempt++) {
+            if (g.graph == NULL) {
+                if (!buildGraph(idx, g)) {
+                    fprintf(stderr, "F%d rebuild failed\n", idx);
+                    break;  // 诊断走stderr，stdout仅由循环后统一输出一行ERR，避免协议错位
+                }
+            }
             EnterCriticalSection(&g_cs);
-            flen = g.frameLen;
-            if (flen > 0 && flen <= MAX_BYTES) memcpy(outBuf, g.buf, flen);
+            g.frameLen = 0;
+            ResetEvent(g.frameEvent);
             LeaveCriticalSection(&g_cs);
+            DWORD t0 = GetTickCount64();
+            hr = g.mc->Run();
+            runMs = GetTickCount64() - t0;
+            wait = WaitForSingleObject(g.frameEvent, 800);
+            runToFrame = GetTickCount64() - t0;
+            // 首帧到手立即Stop释放USB等时带宽给下一路（Pause无法释放带宽，已实测）
+            DWORD tStop = GetTickCount64();
+            g.mc->Stop();
+            stopMs = GetTickCount64() - tStop;
+            total = GetTickCount64() - t0;
+            flen = 0;
+            if (wait == WAIT_OBJECT_0) {
+                EnterCriticalSection(&g_cs);
+                flen = g.frameLen;
+                if (flen > 0 && flen <= MAX_BYTES) memcpy(outBuf, g.buf, flen);
+                LeaveCriticalSection(&g_cs);
+            }
+            if (wait == WAIT_OBJECT_0 && flen > 0) break;
+            if (verbose) fprintf(stderr, "F%d attempt=%d timeout hr=0x%08x, rebuild\n", idx, attempt, hr);
+            releaseGraph(g);
         }
         if (wait != WAIT_OBJECT_0 || flen <= 0) {
             printf("ERR no_frame hr=0x%08x wait=%lu\n", hr, wait);

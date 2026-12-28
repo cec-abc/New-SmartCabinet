@@ -372,19 +372,19 @@ class CameraDevice(ICameraDevice, ICameraFocus):
                 ## 首帧可能因设备刚起流而失败，短等一下再试；复用等待对象，不每帧新建
                 RETRY_WAIT_EVENT.wait(REAL_CAPTURE_RETRY_SEC)
             if frame is None:
-                self._markCommFailedAndInvalidate()
+                self._handleCaptureFailure()
                 raise EdgeError(ErrorCode.CAPTURE, f"取图失败: {self._deviceAddr}")
             encodedOk, encoded = imageLibrary.imencode(JPEG_EXTENSION, frame)
         except EdgeError:
             raise
         except Exception as error:
             ## 图像库异常都按通信失败处理并转业务异常；cv2.error 拔线典型异常在此兜底
-            self._markCommFailedAndInvalidate()
+            self._handleCaptureFailure()
             raise EdgeError(
                 ErrorCode.CAPTURE, f"取图失败: {self._deviceAddr}: {error}",
             ) from error
         if not encodedOk:
-            self._markCommFailedAndInvalidate()
+            self._handleCaptureFailure()
             raise EdgeError(ErrorCode.CAPTURE, f"帧编码失败: {self._deviceAddr}")
         self._everCaptured = True
         self.markCommSuccess()
@@ -407,6 +407,14 @@ class CameraDevice(ICameraDevice, ICameraFocus):
         with self._ioLock:
             self._deviceAddr = resolved
         return True
+
+    ## @brief 取帧失败处理：分时托管路由常驻服务保活，单点失败不置离线、不释放虚拟句柄，
+    #         让下一轮请求重试（server 内部会重建 graph）；常规句柄仍走失效重开
+    #  @return 无
+    def _handleCaptureFailure(self) -> None:
+        if self._timeshareIndexes:
+            return
+        self._markCommFailedAndInvalidate()
 
     ## @brief 标记通信失败并释放失效句柄，让采集线程下一轮能立即重开
     #  @return 无
@@ -457,6 +465,11 @@ class CameraDevice(ICameraDevice, ICameraFocus):
         with self._ioLock:
             self.releaseDeviceCapture()
             self._opened = False
+
+    ## @brief 本路是否由Windows分时服务托管；托管路由常驻服务自行保活，巡检不抢句柄
+    #  @return True 表示分时托管
+    def isTimeshareManaged(self) -> bool:
+        return bool(self._timeshareIndexes)
 
     ## @brief 标记本路通信失败：状态立即转离线，连续成功计数清零
     #  @return 无
