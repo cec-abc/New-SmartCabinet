@@ -552,6 +552,11 @@ class UsbController(BaseService):
                     continue
                 try:
                     address = self._deviceAddress(position, device)
+                    ## 分时托管路由常驻server持有句柄，运行期不再开临时cv2句柄下发定焦，
+                    #  否则与server常驻graph抢设备导致该路取不到帧；定焦已在prepareCapture
+                    #  （server建图前）下发到设备固件，UVC定焦为持久属性，无需运行期重复下发
+                    if bool(getattr(device, "isTimeshareManaged", lambda: False)()):
+                        continue
                     if not bool(device.getStatus().get("opened", False)):
                         ## 相机没打开就下对焦必然失败，如实记未生效，不去另开采集句柄
                         notOpened.append(address)
