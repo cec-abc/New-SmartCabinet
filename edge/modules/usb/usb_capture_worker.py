@@ -394,19 +394,23 @@ class CaptureWorker(BaseThread):
 
     ## @brief 采集主循环：请求驱动口径——无在途请求时睡眠等待唤醒，有请求时抓一轮推一次后回睡
     #  @return 无
-    #  @note 每个请求每线程恰好抓一轮、发一次帧回调：相机保持常开（状态与周期帧口径不变），
-    #        空闲期零抓帧零落盘零推理；一轮失败有限重试后回睡，由聚合超时降级兜底
+    #  @note 每个请求每线程恰好发一次帧回调：相机保持常开（状态与周期帧口径不变），
+    #        空闲期零抓帧零落盘零推理；一轮失败有限重试后回睡，由聚合超时降级兜底。
+    #        同轮排队的多个突发请求共用同一轮帧（请求合并），每个请求仍各得一份
+    #        独立识别与应答，突发服务时间从 N×单轮压缩到 1×单轮，避免兜底超时集中爆发
     def _captureStream(self) -> None:
         ## 停机后仍排空已接受请求，避免入队后静默丢弃
         while not self.stopEvent.is_set() or self.hasPendingRequest():
-            processingId = self.takeRequestId()
-            if not processingId:
+            processingIds = self.takeAllRequestIds()
+            if not processingIds:
                 ## 无在途请求：睡等新请求唤醒或停机；醒后回到循环头重新判定
                 if not self._waitForWake():
                     return
                 continue
             frames = self._grabWithRetry()
-            if frames is not None:
+            if frames is None:
+                continue
+            for processingId in processingIds:
                 self._publishFrames(frames, processingId)
 
     ## @brief 查询是否还有未处理请求
@@ -415,13 +419,14 @@ class CaptureWorker(BaseThread):
         with self._requestLock:
             return bool(self._requestQueue)
 
-    ## @brief 原子取走队首请求标识；取空表示当前无请求
-    #  @return 当前请求标识，空串表示无请求
-    def takeRequestId(self) -> str:
+    ## @brief 原子取走当前全部排队请求标识，按FIFO顺序返回
+    #  @return 排队请求标识列表；队列为空返回空列表
+    #  @note 突发合并口径：同一轮采集服务的所有请求共享本轮帧，各自独立出应答
+    def takeAllRequestIds(self) -> list[str]:
         with self._requestLock:
-            if not self._requestQueue:
-                return ""
-            return self._requestQueue.popleft()
+            pending = list(self._requestQueue)
+            self._requestQueue.clear()
+            return pending
 
     ## @brief 睡眠等待新请求唤醒或停机；超时醒来只查停机，不抓帧
     #  @return 继续运行返回 True；停机返回 False

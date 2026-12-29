@@ -1,4 +1,26 @@
-"""应用装配：只做 new + 注入 + 返回，不写业务流程。"""
+"""应用装配：只做 new + 注入 + 返回，不写业务流程。
+
+## 模块导览（新人从上往下读，对应系统装配的六个阶段）
+
+1. 装配句柄（L200~300）—— `CaptureTrigger`/`CameraStatusHandle`/`RecognitionCapability`
+   三个"先占位后绑定"的句柄与 `AssemblyParts` 参数集合；装配期绑定真实门面，
+   业务期只调用，是"装配与运行解耦"的关键。
+2. 链路与通信接线（L380~800）—— TCP 链路启动、帧发送器、应答排空、
+   mapping_sync 处理、异步处理器 `buildAsyncHandlers`（识别请求/映射同步的入口）、
+   `buildSystem`（把三个门面 + EdgeControl new 出来）。
+3. 采集装配（L850~1300）—— 磁盘用量、文件名序号、DSHOW 索引探测、
+   相机设备与分组（`buildCameraDevices`/`buildCameraGroups`）、
+   稳定绑定（USB 位置码/路径/PNP 三种身份解析）、定焦参数归一化。
+4. 分时轮转开关（L1595~1640）—— Windows=DSHOW 常驻 graph；Linux=V4L2 分时
+   （`timeshare_mode` 配置，双平台口径见 modules/usb/ 两个 backend）。
+5. 识别装配（L1650~1780）—— 色环引擎（读三表：palette/mapping/geometry）、
+   worker 分组、聚合策略，产出 `buildRecognitionEngine`/`assembleParts`。
+6. 总入口（文件尾）—— `defaultParts(configPath)`：读 config.ini
+   （经 IniConfigManager 按平台叠加 config_windows/linux.ini）后按 1~5 顺序装配。
+
+业务流程不在本模块：请求分发在 control/edge_control.py，
+采集执行在 modules/usb/usb_capture_worker.py，识别执行在 modules/recognition/。
+"""
 from __future__ import annotations
 
 import math
@@ -11,7 +33,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from threading import Event, Lock
+from threading import Lock
 from time import monotonic
 from typing import Any
 
@@ -68,9 +90,9 @@ from edge.modules.usb.dshow_timeshare_backend import WINDOWS_DSHOW_TIMESHARE
 from edge.modules.usb.usb_camera_device import (
     FRAME_SOURCE_CAMERA,
     CameraFactory,
-    quietImageLibraryLog,
 )
 from edge.modules.usb.usb_controller import UsbController
+from edge.modules.usb.v4l2_timeshare_backend import LINUX_V4L2_TIMESHARE
 
 ## @file edge/app_init.py
 ## @brief 应用装配：只做 new + 注入 + 返回，不写业务流程
@@ -848,12 +870,6 @@ def buildSystem(parts: AssemblyParts) -> EdgeControl:
     return control
 
 
-## @brief 磁盘占用比例占位提供器；返回 0.0 表示不做滚动删旧，供测试用
-#  @return 0.0
-def zeroUsage() -> float:
-    return 0.0
-
-
 ## @brief 磁盘占用缓存有效期秒；滚动删除每轮多次读取，节流避免高频系统调用
 DISK_USAGE_CACHE_TTL_SEC: float = 5.0
 ## @brief 是否保留全部历史日志配置键
@@ -958,7 +974,7 @@ def _probeDshowIndexes(imageLibrary: Any, indexes: Sequence[int]) -> list[int]:
 #  @param frameFourcc 请求的视频编码（MJPG/YUY2）；空串表示用驱动默认档
 #  @param frameProfiles 逐路采集档位；None 时按 frameWidth/Height/Fourcc 统一
 #  @param addressResolvers 逐路地址重解析回调；None 表示固定地址
-#  @param timeshareIndexes Windows分时轮转的在线索引列表；空表示不启用
+#  @param timeshareIndexes 分时轮转的在线索引列表(双平台)；空表示不启用
 #  @return 设备列表
 def buildCameraDevices(cameraAddresses: Sequence[str],
                        logger: ILogger | None = None,
@@ -1058,67 +1074,6 @@ def buildCameraAddressResolver(binding: CameraBinding,
         return resolvePnp
     return None
 
-
-## @brief 构造摄像头可达性探测；探测真的打开一次设备并发图，确认这路相机在位
-#  @param deviceAddr 设备地址
-#  @return 探测回调，返回该路设备是否真的可用
-def buildCameraReachabilityProbe(deviceAddr: str) -> Callable[[], bool]:
-    ## @brief 执行一次可达性探测
-    #  @return 该路设备可用返回 True
-    def probe() -> bool:
-        return probeCameraReachability(deviceAddr)
-
-    return probe
-
-
-## @brief 探测一路摄像头是否真的可用；打开失败或发不出图都算不可用
-#  @param deviceAddr 设备地址
-#  @return 可用返回 True
-#  @raises EdgeError 图像处理库缺失时抛出，code=CAPTURE
-def probeCameraReachability(deviceAddr: str) -> bool:
-    imageLibrary = loadImageLibrary()
-    isLinux = sys.platform.startswith("linux")
-    if isLinux:
-        probeAddr = (
-            deviceAddr if deviceAddr.startswith("/dev/")
-            else f"/dev/video{deviceAddr}"
-        )
-        v4l2Backend = getattr(imageLibrary, "CAP_V4L2", None)
-        with quietImageLibraryLog():
-            capture = (
-                imageLibrary.VideoCapture(probeAddr, v4l2Backend)
-                if v4l2Backend is not None
-                else imageLibrary.VideoCapture(probeAddr)
-            )
-    else:
-        try:
-            index = int(deviceAddr)
-        except ValueError:
-            return False
-        with quietImageLibraryLog():
-            backend = getattr(imageLibrary, "CAP_DSHOW", None)
-            capture = (
-                imageLibrary.VideoCapture(index, backend)
-                if backend is not None
-                else imageLibrary.VideoCapture(index)
-            )
-        try:
-            if not capture.isOpened():
-                return False
-            for _attempt in range(CAMERA_PROBE_ATTEMPTS):
-                ok, frame = capture.read()
-                if ok and frame is not None:
-                    return True
-                ## 首帧可能因设备刚起流而失败，等一下再试
-                Event().wait(CAMERA_PROBE_RETRY_SEC)
-            return False
-        finally:
-            capture.release()
-
-
-## @brief 载入图像处理库；缺库时无法确认摄像头可达，按采集异常阻断
-#  @return 图像处理库模块
-#  @raises EdgeError 库缺失时抛出，code=CAPTURE
 def loadImageLibrary() -> Any:
     try:
         ## 图像处理库是可选依赖，只能在函数体内导入
@@ -1597,23 +1552,42 @@ def buildRecognitionInputs(config: IConfig, layout: CaptureLayout,
         )
         for binding, address in zip(bindings, cameraAddresses)
     ]
-    ## Windows分时轮转开关：仅 Windows 平台生效，Linux/麒麟恒忽略；
-    #  只给实际绑定且DSHOW枚举存在的索引建常驻graph，读帧串行Run/Stop保住1080p
+    ## 分时轮转开关：Windows=常驻graph串行Run/Stop；Linux/RK3588=按轮开合V4L2分时。
+    #  只给实际绑定且设备在位的索引建分时服务，读帧串行保住1080p同HUB多路
     timeshareIndexes: list[int] = []
-    if WINDOWS_DSHOW_TIMESHARE and readInt(
-        config, "usb", "timeshare_mode", default=1,
-    ) == 1:
-        boundIndexes = sorted({
-            int(addr) for addr in cameraAddresses if str(addr).isdigit()
-        })
-        presentIndexes = _probeDshowIndexes(imageLibrary, boundIndexes)
-        timeshareIndexes = presentIndexes
-        if timeshareIndexes:
-            infra.logManager.info(
-                MODULE_NAME,
-                f"Windows分时轮转已启用：DSHOW索引{timeshareIndexes}，"
-                "常驻graph串行Run/Stop",
-            )
+    if readInt(config, "usb", "timeshare_mode", default=1) == 1:
+        ## 兼容两种绑定地址：Windows纯数字索引('1')、Linux路径绑定('/dev/video74')
+        boundIndexSet: set[int] = set()
+        for addr in cameraAddresses:
+            text = str(addr).strip()
+            if text.isdigit():
+                boundIndexSet.add(int(text))
+            elif text.startswith("/dev/video"):
+                suffix = text[len("/dev/video"):]
+                if suffix.isdigit():
+                    boundIndexSet.add(int(suffix))
+        boundIndexes = sorted(boundIndexSet)
+        if WINDOWS_DSHOW_TIMESHARE:
+            presentIndexes = _probeDshowIndexes(imageLibrary, boundIndexes)
+            timeshareIndexes = presentIndexes
+            if timeshareIndexes:
+                infra.logManager.info(
+                    MODULE_NAME,
+                    f"Windows分时轮转已启用：DSHOW索引{timeshareIndexes}，"
+                    "常驻graph串行Run/Stop",
+                )
+        elif LINUX_V4L2_TIMESHARE:
+            ## Linux按/dev/videoN节点在位过滤，不做cv2试开探测（避免与server启动验证重复抢设备）
+            timeshareIndexes = [
+                index for index in boundIndexes
+                if Path(f"/dev/video{index}").exists()
+            ]
+            if timeshareIndexes:
+                infra.logManager.info(
+                    MODULE_NAME,
+                    f"Linux分时轮转已启用：V4L2索引{timeshareIndexes}，"
+                    "按轮开合串行取帧",
+                )
     cameraDevices = buildCameraDevices(
         cameraAddresses, infra.logManager,
         frameWidth=frameWidth, frameHeight=frameHeight,

@@ -12,7 +12,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from statistics import median
 from time import monotonic
 from typing import Any
 
@@ -24,10 +23,12 @@ from edge.interfaces.i_logger import ILogger
 from edge.modules.recognition.color_band_roi import (
     DEFAULT_GRAY_SAT_HARD_MAX,
     DEFAULT_LOW_S,
+    DEFAULT_MIN_STRUCTURE_CONFIDENCE,
     ColorBandRoiConfig,
     ColorBandRoiResult,
     _buildMappingIndex,
     analyzeColorBandRoi,
+    decideAlertType,
 )
 from edge.modules.recognition.color_band_roi_loader import (
     COLOR_BAND_ROI_FILE_NAME,
@@ -36,10 +37,7 @@ from edge.modules.recognition.color_band_roi_loader import (
     BandRoiLoader,
 )
 from edge.modules.recognition.recognition_utils import (
-    ALERT_MISPLACED,
     ALERT_MISSING,
-    ALERT_NONE,
-    CONFIDENCE_MAX,
     CONFIDENCE_MIN,
     AckItem,
     buildAckItem,
@@ -56,14 +54,7 @@ MAPPING_FILE_NAME: str = "mapping.xml"
 DEFAULT_SCAN_WINDOW: int = 10
 DEFAULT_SCAN_STEP: int = 2
 DEFAULT_GRAY_SAT_RATIO: float = 0.80
-## @brief 放错判据：可信五色窗口的最低置信度门槛
-MISPLACED_MIN_WINDOW_CONFIDENCE: float = 0.40
-## @brief 放错判据：无完整五色窗口时至少需要的有效色段数
-MISPLACED_MIN_RUNS_WITHOUT_WINDOW: int = 4
-## @brief 放错判据：无完整五色窗口时至少需要的内部灰隔数（不含首尾背景）
-MISPLACED_MIN_INNER_SEPARATORS: int = 3
-## @brief 放错判据：无完整五色窗口时有效色段置信度下限，排除黑底噪声凑数
-DEFAULT_MIN_STRUCTURE_CONFIDENCE: float = 0.30
+## @brief 放错判据阈值统一由共享判定函数 decideAlertType 的默认参数定义
 ## @brief 默认图像解码标志
 FALLBACK_IMREAD_COLOR: int = 1
 ## @brief 默认BGR转HSV标志
@@ -91,34 +82,6 @@ def _scaleRoi(bandRoi: BandRoi, scaleX: float, scaleY: float,
     if x2 <= x1 or y2 <= y1:
         return None
     return x1, y1, x2, y2
-
-
-## @brief 统计相邻有效色段之间的内部灰隔数，排除首尾背景与孤立噪声
-#  @param result 色带ROI识别结果
-#  @return 内部灰隔数量
-def _innerSeparatorCount(result: ColorBandRoiResult) -> int:
-    runs = result.runs
-    if len(runs) < 2:
-        return 0
-    separators = result.separators
-    count = 0
-    for prev, nxt in zip(runs, runs[1:]):
-        if any(
-            separator.start >= prev.end and separator.end <= nxt.start
-            for separator in separators
-        ):
-            count += 1
-    return count
-
-
-## @brief 取有效色段置信度中位数作为该ROI的可信度，供三态条目输出
-#  @param result 色带ROI识别结果
-#  @return 夹在[0,1]的置信度；无有效色段返回下限
-def _resultConfidence(result: ColorBandRoiResult) -> float:
-    if not result.runs:
-        return CONFIDENCE_MIN
-    value = float(median([run.confidence for run in result.runs]))
-    return min(max(value, CONFIDENCE_MIN), CONFIDENCE_MAX)
 
 
 class ColorBandEngine:
@@ -235,6 +198,12 @@ class ColorBandEngine:
     #  @param image JPEG 图像字节
     #  @param workerId 采集线程编号
     #  @return 协议条目列表
+    #  @note 新人读这一函数就懂了"一张照片怎么变成应答清单"：
+    #        ①_decodeFrame 把 JPEG 解码为 BGR+HSV，并按 ROI 基准分辨率算缩放系数；
+    #        ②遍历该路相机已标定的每个货位，把基准 ROI 换算到当前帧坐标；
+    #        ③roiCache 让共用同一 ROI 的货位只识别一次（省算力）；
+    #        ④analyzeColorBandRoi 读色段码 → _decide 做三态判定（放对/放错/没有）；
+    #        ⑤buildAckItem 组装成协议条目。任一环节异常由上层按降级兜底。
     def recognizeFrameByWorker(self, image: FrameImage,
                                workerId: int) -> list[AckItem]:
         if not self._loaded:
@@ -280,53 +249,13 @@ class ColorBandEngine:
         )
         return items
 
-    ## @brief 三态判据（对外协议只有none/misplaced/missing三种）
-    #  @details 1) 五色滑窗反查到当前货位position的候选→none，tool_id填该货位工具号；
-    #           2) 未命中本货位且结构可信（有高置信完整五色窗口，或足够有效色段加内部灰隔
-    #              且色段置信度中位数达下限）→放错，tool_id留空；仅当可信窗口候选指向唯一
-    #              工具号时填detected_tool_id；
-    #           3) 其余（纯黑底/色段或内部灰隔不足/候选冲突）→没有工具。
+    ## @brief 三态判据；判定规则已下沉到共享纯函数 decideAlertType，本方法只注入本引擎阈值
     #  @param result 色带ROI识别结果
     #  @param position 当前货位号
     #  @return (对外告警类型, 置信度, 匹配工具号, 识别出的工具号)
     def _decide(self, result: ColorBandRoiResult,
                 position: str) -> tuple[str, float, str, str]:
-        candidates = [
-            candidate
-            for window in result.windows
-            for candidate in window.candidates
-        ]
-        ## 命中当前货位期望才算放对；tool_id只放与当前货位匹配的工具号
-        own = [candidate for candidate in candidates if candidate.position == position]
-        if own:
-            best = max(own, key=lambda item: item.confidence)
-            return ALERT_NONE, best.confidence, best.toolId, ""
-        ## 只认高置信完整五色窗口，避免低质量段数抖动把空货位误报成放错
-        strongWindows = [
-            window for window in result.windows
-            if window.confidence >= MISPLACED_MIN_WINDOW_CONFIDENCE
-        ]
-        confidence = _resultConfidence(result)
-        ## 结构判据要求色段本身够可信，避免黑底低置信噪声凑够段数与灰隔误报放错
-        credibleStructure = (
-            len(result.runs) >= MISPLACED_MIN_RUNS_WITHOUT_WINDOW
-            and confidence >= self._minStructureConfidence
-            and _innerSeparatorCount(result) >= MISPLACED_MIN_INNER_SEPARATORS
-        )
-        strongStructure = bool(strongWindows) or credibleStructure
-        if not strongStructure:
-            return ALERT_MISSING, confidence, "", ""
-        ## 放错时只从可信五色窗口上报识别出的工具号，且候选唯一才报，抑制通配码抖动
-        detectedToolId = ""
-        tools = {
-            candidate.toolId
-            for window in strongWindows
-            for candidate in window.candidates
-            if candidate.toolId
-        }
-        if len(tools) == 1:
-            detectedToolId = next(iter(tools))
-        return ALERT_MISPLACED, confidence, "", detectedToolId
+        return decideAlertType(result, position, self._minStructureConfidence)
 
     ## @brief 记录信息日志
     def _logInfo(self, message: str) -> None:

@@ -15,6 +15,7 @@ import os
 import subprocess
 from pathlib import Path
 from threading import Lock
+from time import monotonic, sleep
 from typing import Any
 
 ## @brief 平台宏：仅 Windows 启用 DirectShow 分时轮转；Linux/麒麟走 V4L2 其它方案
@@ -29,6 +30,12 @@ MAX_FRAME_BYTES: int = 2 * 1024 * 1024
 ## @brief 分时服务默认采集分辨率；设备未指定分辨率时使用
 DEFAULT_TIMESHARE_WIDTH: int = 1920
 DEFAULT_TIMESHARE_HEIGHT: int = 1080
+## @brief DirectShow 枚举工具，重启服务前确认所有目标索引已恢复在位
+DSHOW_ENUM_EXE: Path = (
+    Path(__file__).resolve().parents[2] / "tools" / "dshow_enum" / "enum_dshow.exe"
+)
+## @brief 重启服务前等待设备瞬断恢复的最长秒数
+RESTART_WAIT_SEC: float = 10.0
 ## @brief 日志模块名
 MODULE_NAME: str = "DshowTimeshare"
 
@@ -77,28 +84,72 @@ class _TimeshareSession:
         proc.kill()
         raise RuntimeError("分时服务启动超时，未收到 READY")
 
-    ## @brief 加全局锁串行取一帧，返回 MJPG/JPEG 字节
+    ## @brief 等待所有目标DSHOW索引在枚举中恢复在位，避免设备瞬断期间重启导致索引错位绑定
+    #  @return 全部在位返回 True，超时返回 False
+    def _waitIndexesPresent(self) -> bool:
+        deadline = monotonic() + RESTART_WAIT_SEC
+        while monotonic() < deadline:
+            try:
+                out = subprocess.check_output(
+                    [str(DSHOW_ENUM_EXE)], text=True, timeout=5,
+                )
+                present: set[int] = set()
+                for line in out.splitlines():
+                    if line.startswith("DSHOW="):
+                        present.add(int(line.split("=")[1].split("|")[0]))
+                if all(index in present for index in self._indexes):
+                    return True
+            except Exception:
+                pass
+            sleep(0.3)
+        return False
+
+    ## @brief 杀掉并重启常驻服务；server 卡死/管道失效时用于进程级自愈
+    #  @return 新启动的常驻服务子进程
+    def _restart(self) -> subprocess.Popen[bytes]:
+        proc = self._proc
+        self._proc = None
+        self._ready = False
+        if proc is not None:
+            try:
+                proc.kill()
+                proc.wait(timeout=2)
+            except Exception:
+                pass
+        ## 等设备瞬断恢复齐再建图，防止重启时某台不在枚举里被错位绑定
+        self._waitIndexesPresent()
+        return self._ensureStarted()
+
+    ## @brief 加全局锁串行取一帧，返回 MJPG/JPEG 字节；server 卡死时自动重启自愈一次
     #  @param index 目标DSHOW索引
     #  @return JPEG帧字节
     def grab(self, index: int) -> bytes:
         with _SESSION_LOCK:
-            proc = self._ensureStarted()
-            assert proc.stdin is not None and proc.stdout is not None
-            proc.stdin.write(f"F {index}\n".encode("ascii"))
-            proc.stdin.flush()
-            header = proc.stdout.readline().decode("ascii", errors="replace").strip()
-            if not header.startswith("OK "):
-                raise RuntimeError(f"分时取帧失败 idx={index}: {header}")
-            length = int(header.split()[1])
-            if length <= 0 or length > MAX_FRAME_BYTES:
-                raise RuntimeError(f"分时帧长度非法 idx={index}: {length}")
-            data = b""
-            while len(data) < length:
-                chunk = proc.stdout.read(length - len(data))
-                if not chunk:
-                    raise RuntimeError(f"分时帧读取中断 idx={index}")
-                data += chunk
-            return data
+            for attempt in range(2):
+                proc = self._ensureStarted()
+                assert proc.stdin is not None and proc.stdout is not None
+                try:
+                    proc.stdin.write(f"F {index}\n".encode("ascii"))
+                    proc.stdin.flush()
+                    header = proc.stdout.readline().decode("ascii", errors="replace").strip()
+                    if not header.startswith("OK "):
+                        raise RuntimeError(f"分时取帧失败 idx={index}: {header}")
+                    length = int(header.split()[1])
+                    if length <= 0 or length > MAX_FRAME_BYTES:
+                        raise RuntimeError(f"分时帧长度非法 idx={index}: {length}")
+                    data = b""
+                    while len(data) < length:
+                        chunk = proc.stdout.read(length - len(data))
+                        if not chunk:
+                            raise RuntimeError(f"分时帧读取中断 idx={index}")
+                        data += chunk
+                    return data
+                except (OSError, RuntimeError, ValueError):
+                    if attempt == 0:
+                        ## 管道失效/空响应多为server卡死，重启进程后重试一次
+                        self._restart()
+                        continue
+                    raise
 
     ## @brief 关闭常驻服务子进程；重复调用安全
     #  @return 无
@@ -134,15 +185,6 @@ def getSession(width: int, height: int, indexes: list[int]) -> _TimeshareSession
             exePath = Path(__file__).resolve().parent / "dshow_timeshare" / SERVER_EXE_NAME
             _SESSION = _TimeshareSession(exePath, width, height, indexes)
         return _SESSION
-
-
-## @brief 关闭并清空进程内分时会话单例
-#  @return 无
-def closeSession() -> None:
-    global _SESSION
-    if _SESSION is not None:
-        _SESSION.close()
-        _SESSION = None
 
 
 class DshowTimeshareCapture:

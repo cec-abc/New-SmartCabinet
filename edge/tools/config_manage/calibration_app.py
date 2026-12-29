@@ -12,7 +12,7 @@ import tkinter.ttk as ttk
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from time import monotonic
@@ -35,9 +35,11 @@ from edge.infra.color_palette_loader import ColorPaletteLoader
 from edge.infra.mapping_loader import MappingItem, MappingLoader
 from edge.infra.mapping_loader import normalizePosition as normalizeMappingPosition
 from edge.modules.recognition.color_band_roi import (
+    DEFAULT_MISPLACED_MIN_WINDOW_CONFIDENCE,
     ColorBandRoiConfig,
     ColorBandRoiResult,
     analyzeColorBandRoi,
+    decideAlertType,
     formatRoiBandResult,
 )
 from edge.modules.recognition.color_sampling import (
@@ -128,6 +130,22 @@ ROI_BAND_DIRECTION: str = "自动"
 ROI_BAND_SCAN_WINDOW: int = 10
 ROI_BAND_SCAN_STEP: int = 2
 ROI_BAND_GRAY_SAT_RATIO: float = 0.80
+## @brief 生产口径判定阈值：从config.ini [recognition]读取，缺省与生产默认一致
+PROD_SECTION_RECOGNITION: str = "recognition"
+PROD_KEY_LOW_S: str = "color_band_low_s"
+PROD_KEY_GRAY_SAT_HARD_MAX: str = "color_band_gray_sat_hard_max"
+PROD_KEY_MIN_STRUCTURE_CONFIDENCE: str = "color_band_min_structure_confidence"
+DEFAULT_PROD_LOW_S: int = 60
+DEFAULT_PROD_GRAY_SAT_HARD_MAX: int = 60
+DEFAULT_PROD_MIN_STRUCTURE_CONFIDENCE: float = 0.30
+## @brief ROI短边建议下限；低于该值时生产口径下抗噪余量不足，仅提示不阻断
+ROI_BAND_RECOMMENDED_MIN_SIDE: int = 20
+## @brief 生产三态判定结果的显示文案
+PROD_ALERT_TEXT: dict[str, str] = {
+    "none": "放对",
+    "misplaced": "放错",
+    "missing": "没有",
+}
 
 ## @brief FOURCC 默认（空串=驱动默认档）/ 下拉可选项
 FOURCC_DEFAULT: str = ""
@@ -511,25 +529,6 @@ def recognizeColorAt(
     return winner
 
 
-## @brief 一个货位的完整标定记录
-@dataclass
-class CalibrationRow:
-    ## @brief 物理相机路号（1~10，界面选择值）
-    cameraIndex: int
-    ## @brief 配置映射出的真实设备索引
-    deviceIndex: int
-    ## @brief 去 A- 后的货位号，格式 01-01
-    position: str
-    ## @brief ROI 四角点（单路原图像素）
-    roi: tuple[int, int, int, int]
-    ## @brief 参考图宽
-    referenceWidth: int
-    ## @brief 参考图高
-    referenceHeight: int
-    ## @brief 该货位是否已完成标定，骨架态为 False
-    isCalibration: bool = field(default=True)
-
-
 ## @brief 单路镜头配置：分辨率、FOURCC 与定焦/变焦
 @dataclass
 class CameraProfile:
@@ -583,7 +582,45 @@ def loadConfigParser(configPath: Path) -> configparser.ConfigParser:
     parser = configparser.ConfigParser()
     if not parser.read(configPath, encoding=CONFIG_ENCODING):
         raise EdgeError(ErrorCode.CONFIG, f"只读配置失败：{configPath}")
+    ## 与生产IniConfigManager同源：按平台宏叠加同目录平台配置覆盖文件
+    from edge.infra.config_manager import resolvePlatformOverridePath
+    override = resolvePlatformOverridePath(configPath)
+    if override is not None:
+        parser.read(override, encoding=CONFIG_ENCODING)
     return parser
+
+
+## @brief 读取生产判色阈值；config.ini缺键或不可读时回退生产默认，保证与生产同源
+#  @param configPath config.ini路径
+#  @return (lowS低饱和阈值, graySatHardMax灰色硬阈值, minStructureConfidence结构置信度下限)
+def readProductionBandThresholds(configPath: Path) -> tuple[int, int, float]:
+    parser = configparser.ConfigParser()
+    try:
+        parser.read(configPath, encoding=CONFIG_ENCODING)
+    except (OSError, configparser.Error):
+        parser = configparser.ConfigParser()
+
+    ## 缺键或类型非法一律回退默认，判定仍可与生产对齐
+    def getInt(key: str, fallback: int) -> int:
+        try:
+            return int(parser.get(PROD_SECTION_RECOGNITION, key, fallback=fallback))
+        except (ValueError, configparser.Error):
+            return fallback
+
+    def getFloat(key: str, fallback: float) -> float:
+        try:
+            return float(parser.get(PROD_SECTION_RECOGNITION, key, fallback=fallback))
+        except (ValueError, configparser.Error):
+            return fallback
+
+    return (
+        getInt(PROD_KEY_LOW_S, DEFAULT_PROD_LOW_S),
+        getInt(PROD_KEY_GRAY_SAT_HARD_MAX, DEFAULT_PROD_GRAY_SAT_HARD_MAX),
+        getFloat(
+            PROD_KEY_MIN_STRUCTURE_CONFIDENCE,
+            DEFAULT_PROD_MIN_STRUCTURE_CONFIDENCE,
+        ),
+    )
 
 
 ## @brief 读整数前先转 float 判有限（D-19），非法值回退到默认值并夹到闭区间
@@ -806,10 +843,12 @@ class _PlaceholderProbeCapture:
         return None
 
 
-## @brief 标定软件专用cv2代理：位置绑定探测不真正打开本机摄像头
-#  @details 保留作为兼容占位；位置绑定已改为读取 DirectShow 真实枚举表
-#           （buildUsbLocationIndexMap 通过 DevicePath 关联 USB 位置），
-#           不再依赖探测打开索引，因此本代理不影响绑定结果。正式打开相机仍走原生cv2。
+## @brief 标定软件专用cv2代理：位置绑定探测期间不真正打开本机内置摄像头
+#  @details 设计意图：位置绑定解析(buildUsbLocationIndexMap)读取 DirectShow 真实
+#           枚举表并按 DevicePath 关联 USB 位置，无需探测打开设备；但绑定解析内部
+#           仍会以低索引调用 VideoCapture 试开。本代理把低于 minCameraIndex 的
+#           试开请求替换为占位句柄，避免探测动作真实抢占内置摄像头；
+#           正式打开相机不走本代理，仍走原生 cv2。
 class _BindingProbeCv2Proxy:
     def __init__(self, minCameraIndex: int) -> None:
         self._minCameraIndex: int = minCameraIndex
@@ -1999,6 +2038,74 @@ class CalibrationApp(tk.Tk):
         self._setStatus(message.replace("\n", "；"))
         messagebox.showinfo("保存成功", message)
 
+    ## @brief 按生产口径对当前ROI做三态判定并生成提示文本；阈值从config.ini读取与生产同源
+    #  @param mappingItems mapping表条目
+    #  @return 判定提示文本；无帧/无ROI时返回空串
+    def _buildProductionBandVerdict(
+        self, mappingItems: tuple[MappingItem, ...],
+    ) -> str:
+        if self._currentFrame is None or self._hsvFrame is None or self._roi is None:
+            return ""
+        prodLowS, prodGrayHard, prodMinStructure = readProductionBandThresholds(
+            resolveConfigPath(),
+        )
+        prodConfig = ColorBandRoiConfig(
+            direction=ROI_BAND_DIRECTION,
+            scanWindow=ROI_BAND_SCAN_WINDOW,
+            scanStep=ROI_BAND_SCAN_STEP,
+            graySatRatio=ROI_BAND_GRAY_SAT_RATIO,
+            lowS=prodLowS,
+            graySatHardMax=prodGrayHard,
+        ).normalized()
+        prodResult = analyzeColorBandRoi(
+            self._currentFrame,
+            self._hsvFrame,
+            self._roi,
+            self._colorEntries,
+            mappingItems,
+            config=prodConfig,
+        )
+        position: str | None = self._selectedPositionId()
+        alertType, confidence, toolId, _detected = decideAlertType(
+            prodResult, position or "", prodMinStructure,
+        )
+        alertText = PROD_ALERT_TEXT.get(alertType, alertType)
+        lines = [
+            f"—— 生产口径判定（lowS={prodLowS} 灰硬阈={prodGrayHard}）——",
+        ]
+        if position:
+            if alertType == "none":
+                lines.append(
+                    f"生产判定：放对（命中 {position} / {toolId}，置信{confidence:.2f}）",
+                )
+            else:
+                lines.append(
+                    f"生产判定：{alertText}（相对货位 {position}，置信{confidence:.2f}）",
+                )
+        else:
+            lines.append(
+                f"生产判定：{alertText}（未选中货位，按未命中本货位口径，置信{confidence:.2f}）",
+            )
+        strongCount = sum(
+            1 for window in prodResult.windows
+            if window.confidence >= DEFAULT_MISPLACED_MIN_WINDOW_CONFIDENCE
+        )
+        if alertType == "misplaced" and strongCount == 0:
+            lines.append(
+                "提示：无置信达标的五色窗口，本次放错靠结构判据兜底，"
+                "建议加大ROI或补光提高信号余量",
+            )
+        elif alertType == "missing" and confidence > 0:
+            lines.append("提示：五色窗口与色段结构均未达生产门槛，信号余量不足")
+        x1, y1, x2, y2 = self._roi
+        shortSide = min(x2 - x1, y2 - y1)
+        if shortSide < ROI_BAND_RECOMMENDED_MIN_SIDE:
+            lines.append(
+                f"提示：ROI短边仅{shortSide}px，建议≥{ROI_BAND_RECOMMENDED_MIN_SIDE}px"
+                "（把两侧灰色隔断框进来）；不自动外扩，过窄时抗噪余量不足",
+            )
+        return "\n".join(lines)
+
     ## @brief 执行ROI色带辅助识别；识别失败只提示，不影响原标定流程
     def _runRoiBandRecognition(self) -> None:
         if self._currentFrame is None or self._hsvFrame is None:
@@ -2023,6 +2130,8 @@ class CalibrationApp(tk.Tk):
             mappingItems,
             config=config,
         )
+        ## 生产口径判定文本：与生产引擎同一套阈值与三态规则，所见即所得
+        prodVerdictText = self._buildProductionBandVerdict(mappingItems)
         elapsedMs = (monotonic() - startedAt) * MILLISECONDS_PER_SECOND
         elapsedText = f"耗时：{elapsedMs:.1f} ms"
         elapsedVar: tk.StringVar | None = self.__dict__.get("_roiBandElapsedVar")
@@ -2030,13 +2139,18 @@ class CalibrationApp(tk.Tk):
             elapsedVar.set(elapsedText)
         self._roiBandText.configure(state=tk.NORMAL)
         self._roiBandText.delete("1.0", tk.END)
+        verdictSuffix = f"\n\n{prodVerdictText}" if prodVerdictText else ""
         self._roiBandText.insert(
-            tk.END, f"{elapsedText}\n" + formatRoiBandResult(self._roiBandResult),
+            tk.END,
+            f"{elapsedText}\n" + formatRoiBandResult(self._roiBandResult)
+            + verdictSuffix,
         )
         self._roiBandText.configure(state=tk.DISABLED)
         self._drawOverlay()
+        statusSuffix = f"；{prodVerdictText.splitlines()[1]}" if prodVerdictText else ""
         self._setStatus(
             f"ROI色带辅助识别完成：{self._roiBandResult.summary}；{elapsedText}"
+            f"{statusSuffix}"
         )
 
     ## @brief 取ROI色带色号对应的画布叠加颜色
@@ -2653,10 +2767,9 @@ class CalibrationApp(tk.Tk):
     ## @brief 读取config.ini中的摄像头稳定身份配置
     #  @return 键到值的字典
     def _readCameraIdentityConfig(self) -> dict[str, str]:
-        parser: configparser.ConfigParser = configparser.ConfigParser()
         try:
-            parser.read(self._configPath, encoding=CONFIG_ENCODING)
-        except (OSError, configparser.Error):
+            parser = loadConfigParser(self._configPath)
+        except (OSError, configparser.Error, EdgeError):
             return {}
         if not parser.has_section(USB_SECTION):
             return {}

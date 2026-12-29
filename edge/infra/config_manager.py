@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import configparser
 import math
+import os
 import re
 from pathlib import Path
 from threading import Lock
@@ -26,6 +27,22 @@ LIST_SEPARATOR: str = ","
 INT_PATTERN: re.Pattern[str] = re.compile(r"[+-]?\d+")
 ## @brief 日志模块名
 MODULE_NAME: str = "IniConfigManager"
+## @brief 平台配置覆盖文件名后缀：加载公共config.ini后按os.name叠加同名节/键
+PLATFORM_OVERRIDE_SUFFIX: dict[str, str] = {
+    "nt": "config_windows.ini",
+    "posix": "config_linux.ini",
+}
+
+
+## @brief 求当前平台的配置覆盖文件路径；平台文件不存在返回None
+#  @param basePath 公共配置文件路径
+#  @return 平台覆盖文件路径或None
+def resolvePlatformOverridePath(basePath: Path) -> Path | None:
+    name = PLATFORM_OVERRIDE_SUFFIX.get(os.name)
+    if name is None:
+        return None
+    override = basePath.parent / name
+    return override if override.is_file() else None
 
 
 ## @brief 去掉首尾空白后，把 INI 值推断为 bool / int / float / list / str
@@ -117,6 +134,17 @@ class IniConfigManager(IConfig):
         except (OSError, UnicodeError, configparser.Error) as error:
             ## 编码错误与解析错误都属于内置异常，出模块边界前一并转 EdgeError
             raise EdgeError(ErrorCode.CONFIG, f"配置解析失败: {error}") from error
+        ## 按平台宏叠加同目录平台覆盖文件（仅覆盖同名节/键），实现公共配置单份、
+        #  平台差异(camera_indices/camera_identity/tcp.host)各自维护、代码统一
+        override = resolvePlatformOverridePath(path)
+        if override is not None:
+            try:
+                with override.open(encoding="utf-8") as stream:
+                    parser.read_file(stream)
+            except (OSError, UnicodeError, configparser.Error) as error:
+                raise EdgeError(
+                    ErrorCode.CONFIG, f"平台配置解析失败 {override}: {error}",
+                ) from error
         for section in parser.sections():
             self._data[section] = {
                 key: inferValue(value) for key, value in parser.items(section)

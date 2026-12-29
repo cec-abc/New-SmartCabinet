@@ -1,6 +1,27 @@
 """长窄ROI色带识别：单帧、H分类、S/V置信、灰隔优先、正逆序匹配。
 
 本模块不依赖GUI或标定软件，可供生产代码直接移植使用。
+
+## 模块导览（新人从上往下读，对应一次识别的五个步骤）
+
+1. 配置与数据结构 —— `ColorBandRoiConfig`(可调参数) 与
+   `ColorSample/ColorBandRun/ColorBandCandidate/ColorBandWindow/ColorBandRoiResult`
+   五个结果对象；本模块所有常量(DEFAULT_*)集中在其上方。
+2. 像素分类 —— `classifyHue`(H→六色码) 与 `_pixelConfidence`(S/V→置信度)，
+   采样时每个像素只做这两件事。
+3. 采样 —— `_collectScanWindows` 定扫描窗口，`_sampleAt`/`_sampleAtBatch`
+   沿长边逐列取中位色，产出 ColorSample 序列（标量版与numpy向量化版并存）。
+4. 色段净化 —— 灰隔优先策略：`_markRelativeGray`系列找灰色隔断，
+   `_mergeRuns`合并分段，`_mergeShortGrayNoise`/`_filterNoisySamples`滤噪，
+   `_markBodyRuns`区分本体色与色环色，最终得到有效色段序列。
+5. 匹配与判定 —— `_buildMappingIndex`/`_matchCodesWithIndex`/`_buildWindows`
+   把色段序列与mapping表比对产出候选窗口；
+   `analyzeColorBandRoi`是识别总入口（串起1~5），
+   `decideAlertType`是三态判定总入口（none/misplaced/missing，生产引擎与
+   标定软件共用同一套规则与阈值）。
+
+被谁调用：生产引擎 color_band_engine.py（每轮识别）、
+标注软件 calibration_app.py（所见即所得预览）。
 """
 from __future__ import annotations
 
@@ -8,6 +29,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from statistics import median
 from typing import Any
+
+from edge.modules.recognition.recognition_utils import (
+    ALERT_MISPLACED,
+    ALERT_MISSING,
+    ALERT_NONE,
+)
 
 try:
     import numpy as np
@@ -62,6 +89,12 @@ DEFAULT_GRAY_V_SOFT_RATIO: float = 0.85
 DEFAULT_SPECULAR_V_MIN: int = 235
 ## @brief 白光反光剔除的饱和度上限：只剔近乎纯白的高光，保留过曝彩色色环
 DEFAULT_SPECULAR_S_MAX: int = 20
+## @brief 过曝削顶阈值：V达到该值说明至少一个通道接近削顶，H/S已失真不可信
+##   实测带色高光(如H=90,S=106,V=254)会污染段中位数导致五色码翻错；纯白高光由
+##   specularVMin/specularSMax处理，本阈值拦"亮但带色"的削顶像素。
+##   语义为"优先剔除、兜底保留"：列内还有未削顶像素时削顶像素不参与中位数，
+##   整列全是削顶像素(整环过曝)时回退包含，保证过曝色环仍可识别
+DEFAULT_CLIP_V: int = 250
 ## @brief 红色H绕回下界
 RED_WRAP_H_MIN: int = 165
 
@@ -111,6 +144,7 @@ class ColorBandRoiConfig:
     grayVSoftRatio: float = DEFAULT_GRAY_V_SOFT_RATIO
     specularVMin: int = DEFAULT_SPECULAR_V_MIN
     specularSMax: int = DEFAULT_SPECULAR_S_MAX
+    clipV: int = DEFAULT_CLIP_V
 
     def normalized(self) -> ColorBandRoiConfig:
         """返回夹取到合法范围后的配置副本。"""
@@ -138,6 +172,7 @@ class ColorBandRoiConfig:
             grayVSoftRatio=float(_clamp(self.grayVSoftRatio, 0.0, 1.0)),
             specularVMin=max(0, int(self.specularVMin)),
             specularSMax=max(0, int(self.specularSMax)),
+            clipV=max(0, min(255, int(self.clipV))),
         )
 
 
@@ -305,14 +340,26 @@ def _sampleAt(hsvFrame: Any, position: int,
         hValues: list[int] = []
         sValues: list[int] = []
         vValues: list[int] = []
+        clipH: list[int] = []
+        clipS: list[int] = []
+        clipVal: list[int] = []
         ## 一次性转Python列表，避免逐像素numpy标量装箱（实测快2.7倍且等价）
         for hue, saturation, value in patch.tolist():
             ## 剔除金属反光造成的过亮低饱和高光点，保留正常高饱和色环
-            if (saturation > cfg.lowS and value > cfg.lowV
+            if not (saturation > cfg.lowS and value > cfg.lowV
                     and not (value >= cfg.specularVMin and saturation <= cfg.specularSMax)):
-                hValues.append(hue)
-                sValues.append(saturation)
-                vValues.append(value)
+                continue
+            if cfg.clipV > 0 and value >= cfg.clipV:
+                ## 削顶像素先缓存，仅在整列无未削顶像素时兜底使用
+                clipH.append(hue)
+                clipS.append(saturation)
+                clipVal.append(value)
+                continue
+            hValues.append(hue)
+            sValues.append(saturation)
+            vValues.append(value)
+        if not hValues and clipH:
+            hValues, sValues, vValues = clipH, clipS, clipVal
         count = len(hValues)
         if not count:
             continue
@@ -378,7 +425,14 @@ def _sampleAtBatch(
         sat = block[:, :, 1].astype(np.int32)
         val = block[:, :, 2].astype(np.int32)
         specular = (val >= cfg.specularVMin) & (sat <= cfg.specularSMax)
-        mask = (sat > cfg.lowS) & (val > cfg.lowV) & ~specular
+        baseValid = (sat > cfg.lowS) & (val > cfg.lowV) & ~specular
+        if cfg.clipV > 0:
+            strictValid = baseValid & (val < cfg.clipV)
+        else:
+            strictValid = baseValid
+        strictCount = strictValid.sum(axis=0)
+        ## 优先用未削顶像素；整列全是削顶像素时按列回退包含削顶像素（整环过曝仍可识别）
+        mask = np.where(strictCount > 0, strictValid, baseValid)
         count = mask.sum(axis=0)
         hSort = np.where(mask, hue, INVALID_HSV_SENTINEL).astype(np.int32)
         hSort.sort(axis=0)
@@ -770,6 +824,19 @@ def analyzeColorBandRoi(
 ) -> ColorBandRoiResult:
     """单帧分析长窄ROI。
 
+    ## 识别总入口（新人读这里，其余函数都是它的零件）
+
+    一张照片 + 一个货位的拍照框 → 色段序列 + 五色窗口候选。
+    内部按五步流水线执行（详见模块头部导览）：
+      ①采样  _collectScanWindows/_sampleAtBatch —— 沿长边逐列取中位色；
+      ②净化  _markRelativeGray/_mergeRuns —— 灰隔优先切出色段、滤噪；
+      ③本体  _markBodyRuns —— 区分本体色与色环色；
+      ④匹配  _buildWindows/_matchCodesWithIndex —— 色段码串正反序查 mapping；
+      ⑤产出  ColorBandRoiResult（runs色段/windows候选窗口/separators灰隔）。
+    拿到 Result 后由 decideAlertType 做三态判定（放对/放错/没有）。
+
+    参数：frame=BGR原图（留色）、hsvFrame=HSV图（判色）、
+          roi=(x1,y1,x2,y2)拍照框、colorEntries=色卡、mappingItems=登记表。
     生产移植建议只传 ``config``；旧调用方式保留以兼容标定软件。
     """
     cfg = (config or ColorBandRoiConfig()).normalized()
@@ -858,6 +925,103 @@ def analyzeColorBandRoi(
         separators=tuple(separators),
         config=cfg,
     )
+
+
+## @brief 放错判据默认：可信五色窗口的最低置信度门槛（生产与标定软件共用）
+DEFAULT_MISPLACED_MIN_WINDOW_CONFIDENCE: float = 0.40
+## @brief 放错判据默认：无完整五色窗口时至少需要的有效色段数
+DEFAULT_MISPLACED_MIN_RUNS_WITHOUT_WINDOW: int = 4
+## @brief 放错判据默认：无完整五色窗口时至少需要的内部灰隔数（不含首尾背景）
+DEFAULT_MISPLACED_MIN_INNER_SEPARATORS: int = 3
+## @brief 放错判据默认：无完整五色窗口时有效色段置信度下限，排除黑底噪声凑数
+DEFAULT_MIN_STRUCTURE_CONFIDENCE: float = 0.30
+
+
+## @brief 统计相邻有效色段之间的内部灰隔数，排除首尾背景与孤立噪声
+#  @param result 色带ROI识别结果
+#  @return 内部灰隔数量
+def innerSeparatorCount(result: ColorBandRoiResult) -> int:
+    runs = result.runs
+    if len(runs) < 2:
+        return 0
+    separators = result.separators
+    count = 0
+    for prev, nxt in zip(runs, runs[1:]):
+        if any(
+            separator.start >= prev.end and separator.end <= nxt.start
+            for separator in separators
+        ):
+            count += 1
+    return count
+
+
+## @brief 取有效色段置信度中位数作为该ROI的可信度，供三态条目输出
+#  @param result 色带ROI识别结果
+#  @return 夹在[0,1]的置信度；无有效色段返回0
+def bandResultConfidence(result: ColorBandRoiResult) -> float:
+    if not result.runs:
+        return 0.0
+    value = float(median([run.confidence for run in result.runs]))
+    return min(max(value, 0.0), 1.0)
+
+
+## @brief 生产三态判定：对外协议只有none/misplaced/missing三种，生产引擎与标定软件共用
+#  @details 1) 五色滑窗反查到当前货位position的候选→none，tool_id填该货位工具号；
+#           2) 未命中本货位且结构可信（有高置信完整五色窗口，或足够有效色段加内部灰隔
+#              且色段置信度中位数达下限）→放错，tool_id留空；仅当可信窗口候选指向唯一
+#              工具号时填detected_tool_id；
+#           3) 其余（纯黑底/色段或内部灰隔不足/候选冲突）→没有工具。
+#  @param result 色带ROI识别结果
+#  @param position 当前货位号；空串按未命中本货位口径判定
+#  @param minStructureConfidence 放错结构判据的色段置信度下限
+#  @param minWindowConfidence 可信五色窗口的最低置信度门槛
+#  @param minRunsWithoutWindow 无完整窗口时至少需要的有效色段数
+#  @param minInnerSeparators 无完整窗口时至少需要的内部灰隔数
+#  @return (对外告警类型, 置信度, 匹配工具号, 识别出的工具号)
+def decideAlertType(
+    result: ColorBandRoiResult,
+    position: str,
+    minStructureConfidence: float = DEFAULT_MIN_STRUCTURE_CONFIDENCE,
+    minWindowConfidence: float = DEFAULT_MISPLACED_MIN_WINDOW_CONFIDENCE,
+    minRunsWithoutWindow: int = DEFAULT_MISPLACED_MIN_RUNS_WITHOUT_WINDOW,
+    minInnerSeparators: int = DEFAULT_MISPLACED_MIN_INNER_SEPARATORS,
+) -> tuple[str, float, str, str]:
+    candidates = [
+        candidate
+        for window in result.windows
+        for candidate in window.candidates
+    ]
+    ## 命中当前货位期望才算放对；tool_id只放与当前货位匹配的工具号
+    own = [candidate for candidate in candidates if candidate.position == position]
+    if own:
+        best = max(own, key=lambda item: item.confidence)
+        return ALERT_NONE, best.confidence, best.toolId, ""
+    ## 只认高置信完整五色窗口，避免低质量段数抖动把空货位误报成放错
+    strongWindows = [
+        window for window in result.windows
+        if window.confidence >= minWindowConfidence
+    ]
+    confidence = bandResultConfidence(result)
+    ## 结构判据要求色段本身够可信，避免黑底低置信噪声凑够段数与灰隔误报放错
+    credibleStructure = (
+        len(result.runs) >= minRunsWithoutWindow
+        and confidence >= minStructureConfidence
+        and innerSeparatorCount(result) >= minInnerSeparators
+    )
+    strongStructure = bool(strongWindows) or credibleStructure
+    if not strongStructure:
+        return ALERT_MISSING, confidence, "", ""
+    ## 放错时只从可信五色窗口上报识别出的工具号，且候选唯一才报，抑制通配码抖动
+    detectedToolId = ""
+    tools = {
+        candidate.toolId
+        for window in strongWindows
+        for candidate in window.candidates
+        if candidate.toolId
+    }
+    if len(tools) == 1:
+        detectedToolId = next(iter(tools))
+    return ALERT_MISPLACED, confidence, "", detectedToolId
 
 
 def formatRoiBandResult(result: ColorBandRoiResult) -> str:

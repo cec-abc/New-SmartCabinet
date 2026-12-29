@@ -9,14 +9,6 @@ from edge.interfaces.i_sinks import AckFrame
 ## @brief 识别模块纯函数：内部检测字段约定与协议四键条目组帧
 ## @author 袁燕
 
-## @brief 识别结果里的区域编号字段名；色环引擎内部检测项仍保留该字段
-DETECTION_ROI_FIELD: str = "roiId"
-## @brief 识别结果里的类别名字段名
-DETECTION_CLASS_FIELD: str = "className"
-## @brief 识别结果里的置信度字段名
-DETECTION_CONFIDENCE_FIELD: str = "confidence"
-## @brief 识别结果里的检测框字段名；值为 [x1, y1, x2, y2] 像素坐标
-DETECTION_BOX_FIELD: str = "box"
 ## @brief 应答帧类型标识
 ACK_TYPE: str = "recognize_ack"
 ## @brief 协议帧的请求标识键名
@@ -48,27 +40,12 @@ ALERT_MISSING: str = "missing"
 ALERT_TYPE_VALUES: frozenset[str] = frozenset({
     ALERT_NONE, ALERT_LOW_CONFIDENCE, ALERT_UNKNOWN, ALERT_MISPLACED, ALERT_MISSING,
 })
-## @brief TCP对外告警类型三值全集；低置信与未知统一并入misplaced
-WIRE_ALERT_TYPE_VALUES: frozenset[str] = frozenset({
-    ALERT_NONE, ALERT_MISPLACED, ALERT_MISSING,
-})
 ## @brief 置信度下限，与上位机判据一致
 CONFIDENCE_MIN: float = 0.0
 ## @brief 置信度上限，与上位机判据一致
 CONFIDENCE_MAX: float = 1.0
 ## @brief 协议条目
 AckItem = dict[str, object]
-
-
-## @brief 把内部告警类型归一为TCP对外三值
-#  @param alertType 内部告警类型
-#  @return none / misplaced / missing
-def wireAlertType(alertType: str) -> str:
-    if alertType in (ALERT_LOW_CONFIDENCE, ALERT_UNKNOWN):
-        return ALERT_MISPLACED
-    if alertType in WIRE_ALERT_TYPE_VALUES:
-        return alertType
-    return ALERT_MISPLACED
 
 
 ## @brief 按协议拼出识别条目（五个键）

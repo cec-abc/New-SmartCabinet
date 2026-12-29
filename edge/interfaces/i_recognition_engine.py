@@ -1,4 +1,11 @@
-"""推理引擎接口定义；推理保持纯函数形态，为 rknn / .so 预留切换点。"""
+"""识别引擎接口定义。
+
+## 新人必读：本接口与生产实现的关系
+生产引擎 `ColorBandEngine` 按"三方法契约"实现（不继承本 ABC，采用鸭子类型）：
+`loadModel` / `recognizeFrameByWorker` / `degradedItemsForWorker`。
+装配层与控制层只依赖本接口类型，不关心内部算法。
+下方 `infer` 为早期检测模型（YOLO/rknn）时期的预留签名，当前色环识别不使用。
+"""
 from __future__ import annotations
 
 from abc import ABC, abstractmethod

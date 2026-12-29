@@ -198,14 +198,6 @@ class RecognitionController(BaseService):
             self._workers[workerId] = worker
         worker.start()
 
-    ## @brief 供验收举证读取当前worker映射
-    #  @return workerId到线程实例的快照
-    def getActiveWorkers(self) -> dict[int, RecognitionWorker]:
-        with self._triggerLock:
-            return dict(self._workers)
-
-    ## @brief 供验收举证读取被丢弃的帧轮数
-    #  @return 累计丢弃次数
     def getDroppedFrameCount(self) -> int:
         with self._triggerLock:
             return self._droppedFrameCount

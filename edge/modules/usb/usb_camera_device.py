@@ -18,6 +18,10 @@ from edge.modules.usb.dshow_timeshare_backend import (
     WINDOWS_DSHOW_TIMESHARE,
     DshowTimeshareCapture,
 )
+from edge.modules.usb.v4l2_timeshare_backend import (
+    LINUX_V4L2_TIMESHARE,
+    V4l2TimeshareCapture,
+)
 
 ## @file edge/modules/usb/usb_camera_device.py
 ## @brief USB 摄像头设备与工厂：按地址形态选后端，对焦指令收敛在设备层
@@ -146,6 +150,17 @@ def markCameraCommFailed(device: object) -> None:
 
 
 ## @brief 摄像头设备实现；帧来源、关闭动作与对焦、变焦写入全部构造注入
+##
+## 方法分组导览（新人按需查）：
+## 1. 打开与寻址 —— open/openDeviceCapture：Windows 数字索引走 DSHOW，
+##    Linux /dev/videoN 走 V4L2；分时开启时注入虚拟句柄(_createTimeshareCapture)，
+##    真实句柄不常驻；_resolveDeviceAddress 支持热插拔后按稳定身份重寻地址
+## 2. 取帧 —— readFrame/grabDeviceFrame：抓一帧编码成 JPEG 字节，
+##    失败走 _handleCaptureFailure（分时托管不置离线，常规句柄失效重开）
+## 3. 健康与状态 —— probeIdentityPresence/probeOpenHandle/markCommFailed/markCommSuccess：
+##    身份消失立即离线，连续成功才恢复，避免单帧抖动误判
+## 4. 对焦变焦 —— setFocusPosition/setZoomPosition 系列：UVC 绝对属性写入，
+##    属性号缺失时降级相对属性
 class CameraDevice(ICameraDevice, ICameraFocus):
     ## @brief 构造设备
     #  @param deviceAddr 设备地址：Windows 写索引、Linux 写 /dev/... 固定路径
@@ -159,7 +174,7 @@ class CameraDevice(ICameraDevice, ICameraFocus):
     #  @param frameWidth 请求的采集宽度；0 表示用驱动默认档
     #  @param frameHeight 请求的采集高度；0 表示用驱动默认档
     #  @param frameFourcc 请求的采集编码四字符；空串表示用驱动默认档
-    #  @param timeshareIndexes Windows分时轮转的在线DSHOW索引列表；空表示走常规cv2
+    #  @param timeshareIndexes 分时轮转的在线索引列表(双平台)；空表示走常规cv2
     #  @return 无
     def __init__(self, deviceAddr: str, backend: str, frameReader: FrameReader | None,
                  logger: ILogger | None = None,
@@ -193,9 +208,12 @@ class CameraDevice(ICameraDevice, ICameraFocus):
         self._frameHeight: int = frameHeight
         ## @brief 请求的视频编码四字符（MJPG/YUY2）；空串表示不设置、用驱动默认档
         self._frameFourcc: str = frameFourcc
-        ## @brief Windows分时轮转的在线DSHOW索引列表；非空且平台为Windows时启用分时代理
+        ## @brief 分时轮转的在线索引列表；Windows=DSHOW索引，Linux=/dev/videoN的N；
+        #         非空且平台对应（Windows或Linux）时启用分时代理
         self._timeshareIndexes: list[int] = (
-            list(timeshareIndexes) if WINDOWS_DSHOW_TIMESHARE and timeshareIndexes else []
+            list(timeshareIndexes)
+            if (WINDOWS_DSHOW_TIMESHARE or LINUX_V4L2_TIMESHARE) and timeshareIndexes
+            else []
         )
         ## @brief 真实采集句柄
         self._capture: Any | None = None
@@ -276,6 +294,12 @@ class CameraDevice(ICameraDevice, ICameraFocus):
     def openDeviceCapture(self, deviceAddr: str | None = None) -> None:
         imageLibrary = self._loadImageLibrary()
         targetAddr = deviceAddr if deviceAddr is not None else self._deviceAddr
+        ## 分时轮转：Windows=常驻graph串行Run/Stop；Linux/RK3588=按轮开合V4L2。
+        #  分辨率由常驻服务启动参数统一设定；Linux 不常驻句柄，定焦临时句柄可共存
+        if self._timeshareIndexes:
+            self.releaseDeviceCapture()
+            self._capture = self._createTimeshareCapture(targetAddr)
+            return
         if self._backend == BACKEND_V4L2:
             ## 麒麟 / RK3588：设备地址形如 /dev/video0，按节点 + V4L2 后端打开
             with quietImageLibraryLog():
@@ -293,16 +317,6 @@ class CameraDevice(ICameraDevice, ICameraFocus):
             raise EdgeError(
                 ErrorCode.CAPTURE, f"真实采集需要数字索引: {targetAddr}",
             ) from error
-        ## Windows分时轮转：注入虚拟采集句柄，读帧时经常驻graph串行Run/Stop，
-        #  分辨率由常驻服务启动参数统一设定，定焦仍走临时cv2句柄（已实测可共存）
-        if self._timeshareIndexes:
-            self.releaseDeviceCapture()
-            self._capture = DshowTimeshareCapture(
-                index, self._timeshareIndexes,
-                self._frameWidth or DEFAULT_TIMESHARE_WIDTH,
-                self._frameHeight or DEFAULT_TIMESHARE_HEIGHT,
-            )
-            return
         ## 打开相机这一小段压掉图像处理库的原生日志，没接相机时也不刷屏
         with quietImageLibraryLog():
             capture = openImageCapture(imageLibrary, index, "CAP_DSHOW")
@@ -312,6 +326,35 @@ class CameraDevice(ICameraDevice, ICameraFocus):
         self._applyFrameSize(capture, imageLibrary)
         self.releaseDeviceCapture()
         self._capture = capture
+
+    ## @brief 从设备地址解析分时索引；Linux 形如 /dev/videoN，Windows 为纯数字
+    #  @param targetAddr 当前设备地址
+    #  @return 分时索引（/dev/videoN 的 N 或数字地址本身）
+    #  @raises EdgeError 地址形态不支持分时索引时抛出，code=CAPTURE
+    def _resolveTimeshareIndex(self, targetAddr: str) -> int:
+        text = targetAddr.strip()
+        if text.startswith("/dev/video"):
+            suffix = text[len("/dev/video"):]
+            if suffix.isdigit():
+                return int(suffix)
+        try:
+            return int(text)
+        except ValueError as error:
+            raise EdgeError(
+                ErrorCode.CAPTURE,
+                f"分时采集需要数字索引或/dev/videoN地址: {targetAddr}",
+            ) from error
+
+    ## @brief 按平台创建分时虚拟采集句柄；分辨率由常驻服务启动参数统一设定
+    #  @param targetAddr 当前设备地址
+    #  @return 分时虚拟采集句柄（Windows=DshowTimeshareCapture，Linux=V4l2TimeshareCapture）
+    def _createTimeshareCapture(self, targetAddr: str) -> Any:
+        index = self._resolveTimeshareIndex(targetAddr)
+        width = self._frameWidth or DEFAULT_TIMESHARE_WIDTH
+        height = self._frameHeight or DEFAULT_TIMESHARE_HEIGHT
+        if WINDOWS_DSHOW_TIMESHARE:
+            return DshowTimeshareCapture(index, self._timeshareIndexes, width, height)
+        return V4l2TimeshareCapture(index, self._timeshareIndexes, width, height)
 
     ## @brief 按构造注入的分辨率与编码设置采集档位；0/空串表示不设置、保持驱动默认档
     #  @param capture 已打开的真实采集句柄
@@ -357,11 +400,32 @@ class CameraDevice(ICameraDevice, ICameraFocus):
     ## @brief 真实抓一帧并编码成 JPEG 字节；抓不到就明确报错，不静默返回空
     #  @return JPEG 图像字节
     #  @raises EdgeError 句柄未就绪、抓帧失败或编码失败时抛出，code=CAPTURE
+    #  @note 分时句柄提供 readJpeg 直传通道：server 产出的已是 JPEG，
+    #        直接透传省去"解码成BGR再重编码"约40ms/路的无效往返
     def grabDeviceFrame(self) -> FrameImage:
         imageLibrary = self._loadImageLibrary()
         capture = self._capture
         if capture is None:
             raise EdgeError(ErrorCode.CAPTURE, f"采集句柄未就绪: {self._deviceAddr}")
+        readJpeg = getattr(capture, "readJpeg", None)
+        if readJpeg is not None:
+            try:
+                for _attempt in range(REAL_CAPTURE_ATTEMPTS):
+                    grabbed, data = readJpeg()
+                    if grabbed and data:
+                        self._everCaptured = True
+                        self.markCommSuccess()
+                        return bytes(data)
+                    RETRY_WAIT_EVENT.wait(REAL_CAPTURE_RETRY_SEC)
+            except EdgeError:
+                raise
+            except Exception as error:
+                self._handleCaptureFailure()
+                raise EdgeError(
+                    ErrorCode.CAPTURE, f"取图失败: {self._deviceAddr}: {error}",
+                ) from error
+            self._handleCaptureFailure()
+            raise EdgeError(ErrorCode.CAPTURE, f"取图失败: {self._deviceAddr}")
         frame: Any | None = None
         try:
             for _attempt in range(REAL_CAPTURE_ATTEMPTS):
@@ -466,7 +530,7 @@ class CameraDevice(ICameraDevice, ICameraFocus):
             self.releaseDeviceCapture()
             self._opened = False
 
-    ## @brief 本路是否由Windows分时服务托管；托管路由常驻服务自行保活，巡检不抢句柄
+    ## @brief 本路是否由分时服务托管(双平台)；托管路由常驻服务自行保活，巡检不抢句柄
     #  @return True 表示分时托管
     def isTimeshareManaged(self) -> bool:
         return bool(self._timeshareIndexes)
@@ -666,7 +730,7 @@ class CameraFactory:
     #  @param frameWidth 请求的采集宽度；0 表示用驱动默认档
     #  @param frameHeight 请求的采集高度；0 表示用驱动默认档
     #  @param frameFourcc 请求的采集编码四字符；空串表示用驱动默认档
-    #  @param timeshareIndexes Windows分时轮转的在线DSHOW索引列表；空表示走常规cv2
+    #  @param timeshareIndexes 分时轮转的在线索引列表(双平台)；空表示走常规cv2
     #  @return 摄像头设备实例
     @staticmethod
     def createDevice(deviceAddr: str, frameReader: FrameReader | None,

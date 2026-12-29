@@ -14,6 +14,7 @@ from edge.interfaces.i_camera_focus import ICameraFocus
 from edge.interfaces.i_frame_sink import IFrameSink
 from edge.interfaces.i_logger import ILogger
 from edge.interfaces.i_sinks import ICaptureSink
+from edge.modules.usb.dshow_timeshare_backend import WINDOWS_DSHOW_TIMESHARE
 from edge.modules.usb.usb_camera_device import markCameraCommFailed
 from edge.modules.usb.usb_camera_probe_thread import (
     DEFAULT_PROBE_INTERVAL_SEC,
@@ -50,6 +51,16 @@ DEFAULT_PROBE_READ_FRAME_DURING_CAPTURE: bool = False
 
 
 ## @brief USB 采集门面；采集指令唯一下发出口，只依赖 i_sinks.py 回调契约
+##
+## 方法分组导览（新人按需查）：
+## 1. 生命周期 —— init/start/stop、probeCameraDevices（开机探测，只探测不报错）
+## 2. 采集轮次 —— startCapture/waitCaptureReady/stopCapture/beginScan、
+##    _buildWorkers（每轮请求新建采集线程：无请求零抓帧，请求驱动）
+## 3. 巡检恢复 —— _probeIfIdle/_probeIdentityPresence/_probeCamera 等：
+##    采集中只查身份在位，空闲时才真开设备探测离线路
+## 4. 对焦下发 —— applyFixedFocus/onWorkerDevicesReady/waitGroupFocusApplied：
+##    全部 worker 就绪后统一下发一次定焦（一轮只发一次）
+## 5. 状态回调 —— getCameraStatus/onWorkerSuccess/onWorkerError（供控制层查询）
 class UsbController(BaseService):
     ## @brief 构造门面
     #  @param cameraPairs 每个 worker 挂载的相机组，单摄 1 路、双摄 2 路（注入）
@@ -406,6 +417,12 @@ class UsbController(BaseService):
     #  @param workerIds 仅拉起指定 worker；None 表示全部，用于开机常驻只拉在线路
     #  @return 拉起成功返回 True
     #  @raises EdgeError 未初始化或已在采集中时抛出，code=CONFIG
+    #  @note 一轮采集的全链路（新人从这里往下追）：
+    #        startCapture 拉起 worker → CaptureWorker._captureStream 取帧
+    #        → onFrameCaptured 回调触发识别 → onRecognitionResult 回清单
+    #        → collectAggregatedFrames 聚合 → completeRequestIfReady 出帧。
+    #        本方法只负责"发令枪"：worker 每轮请求新建实例（请求驱动口径），
+    #        无请求时 worker 睡眠零抓帧；定焦在一轮内只下发一次（resetFocusDispatch）。
     def startCapture(self, requestId: str = "",
                      workerIds: list[int] | None = None) -> bool:
         with self._captureLock:
@@ -552,10 +569,14 @@ class UsbController(BaseService):
                     continue
                 try:
                     address = self._deviceAddress(position, device)
-                    ## 分时托管路由常驻server持有句柄，运行期不再开临时cv2句柄下发定焦，
-                    #  否则与server常驻graph抢设备导致该路取不到帧；定焦已在prepareCapture
-                    #  （server建图前）下发到设备固件，UVC定焦为持久属性，无需运行期重复下发
-                    if bool(getattr(device, "isTimeshareManaged", lambda: False)()):
+                    ## 仅Windows分时托管路由跳过：常驻server持有句柄，运行期开临时cv2句柄
+                    #  会与常驻graph抢设备；定焦已在prepareCapture（server建图前）下发到
+                    #  设备固件，UVC定焦为持久属性，无需运行期重复下发。
+                    #  Linux/RK3588分时按轮开合设备、两次抓帧间隙不占句柄，临时句柄可共存，
+                    #  定焦照常经临时句柄下发
+                    if WINDOWS_DSHOW_TIMESHARE and bool(
+                        getattr(device, "isTimeshareManaged", lambda: False)()
+                    ):
                         continue
                     if not bool(device.getStatus().get("opened", False)):
                         ## 相机没打开就下对焦必然失败，如实记未生效，不去另开采集句柄
@@ -641,19 +662,6 @@ class UsbController(BaseService):
     def onWorkerError(self, workerId: int, exception: Exception) -> None:
         self._sink.onCaptureError(workerId, exception)
 
-    ## @brief 供验收举证读取当前 worker 列表
-    #  @return 当前采集线程列表
-    def getWorkers(self) -> list[CaptureWorker]:
-        return list(self._workers)
-
-    ## @brief 供验收举证读取采集中状态
-    #  @return 正在采集返回 True
-    def isCapturing(self) -> bool:
-        return self._capturing
-
-    ## @brief 新建本轮全部采集线程实例
-    #  @param requestId 上位机请求标识，透传给采集线程
-    #  @return 采集线程列表
     def _buildWorkers(self, requestId: str,
                       workerIds: list[int] | None = None) -> list[CaptureWorker]:
         workers: list[CaptureWorker] = []

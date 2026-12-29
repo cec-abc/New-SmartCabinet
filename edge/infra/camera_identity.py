@@ -8,7 +8,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from threading import Event, Lock
+from threading import Lock
 from time import monotonic
 from typing import Any
 
@@ -134,67 +134,6 @@ def _openProbeCapture(imageLibrary: Any, index: int) -> Any | None:
         return None
 
 
-def readCameraGuid(deviceAddr: str, imageLibrary: Any) -> str:
-    """读取当前设备GUID；Windows DirectShow可用，Linux通常返回空串。"""
-    if os.name == "nt":
-        instances = _readPnpCameraInstances()
-        try:
-            index = int(deviceAddr)
-        except (TypeError, ValueError):
-            index = -1
-        if 0 <= index < len(instances):
-            return instances[index]
-    guidProperty = getattr(imageLibrary, "CAP_PROP_GUID", None)
-    if guidProperty is None:
-        return ""
-    backend = getattr(imageLibrary, "CAP_DSHOW", None)
-    address: Any = int(deviceAddr) if deviceAddr.isdigit() else deviceAddr
-    try:
-        capture = (
-            imageLibrary.VideoCapture(address, backend)
-            if backend is not None
-            else imageLibrary.VideoCapture(address)
-        )
-        try:
-            if not capture.isOpened():
-                return ""
-            return str(capture.get(guidProperty) or "").strip()
-        finally:
-            capture.release()
-    except Exception:
-        return ""
-
-
-## @brief 探测当前真正可打开并出图的DSHOW索引
-#  @param imageLibrary 图像处理库
-#  @param probeMax 最大探测索引
-#  @return 可打开索引列表，按索引升序
-def probeOpenCameraIndexes(imageLibrary: Any, probeMax: int) -> list[int]:
-    result: list[int] = []
-    for index in range(probeMax):
-        capture = _openProbeCapture(imageLibrary, index)
-        if capture is None:
-            continue
-        try:
-            if not capture.isOpened():
-                continue
-            ## 重启瞬间相机起流慢，首帧可能读不出；重试几次再判定该索引不可用
-            for _attempt in range(PROBE_FRAME_ATTEMPTS):
-                ok, frame = capture.read()
-                if ok and frame is not None:
-                    result.append(index)
-                    break
-                Event().wait(PROBE_FRAME_RETRY_SEC)
-        except Exception:
-            continue
-        finally:
-            capture.release()
-    return result
-
-
-## @brief 解析DirectShow枚举工具的一行输出
-#  @param line 形如"DSHOW=1|FicVideo|\\?\usb#vid_...#7&275f9af0&0&0000#{guid}\global"
-#  @return (索引, DevicePath) 或 None
 def _parseDshowEnumLine(line: str) -> tuple[int, str] | None:
     if not line.startswith("DSHOW="):
         return None
@@ -246,8 +185,7 @@ def _readDirectShowDevicePaths() -> dict[int, str]:
 #           PnP实例ID关联注册表LocationInformation，得到"物理USB口 -> 真实索引"。
 #           工具缺失或解析不出时返回空，交给上层标记location-missing，绝不按排序猜测。
 #  @param identities 逻辑路号到稳定身份的映射
-#  @param imageLibrary 图像处理库（保留参数以兼容调用方，本映射不再依赖探测打开）
-#  @param probeMax 最大探测索引（保留参数以兼容调用方）
+#  @param probeMax 最大探测索引
 #  @param forceRefresh 是否强制刷新PnP列表
 #  @return 规范化USB位置到DSHOW索引的映射
 def buildUsbLocationIndexMap(
@@ -416,37 +354,6 @@ def _readPnpCameraInstances(forceRefresh: bool = False) -> list[str]:
         ),
         key=_normalizePnpId,
     )
-
-
-def resolveUsbLocationToIndex(identity: str, fallbackIndex: int,
-                              forceRefresh: bool = False) -> int:
-    """Windows下按USB LocationInfo映射到当前OpenCV索引。"""
-    del fallbackIndex
-    target = identity.strip().lower()
-    devices = _readPnpCameraDevices(forceRefresh=forceRefresh)
-    matched = next(
-        (
-            index for index, device in enumerate(devices)
-            if device.locationInfo.strip().lower() == target
-        ),
-        None,
-    )
-    if matched is None:
-        devices = _readPnpCameraDevices(forceRefresh=True)
-        matched = next(
-            (
-                index for index, device in enumerate(devices)
-                if device.locationInfo.strip().lower() == target
-            ),
-            None,
-        )
-    if matched is None:
-        raise EdgeError(
-            ErrorCode.CONFIG,
-            f"CAM绑定USB位置未找到: {identity}",
-        )
-    return matched
-
 
 def resolvePnpIdentityToIndex(identity: str, fallbackIndex: int,
                               forceRefresh: bool = False) -> int:

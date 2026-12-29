@@ -20,8 +20,8 @@ RECV_BUFFER_SIZE: int = 65536
 POLL_TIMEOUT_SEC: float = 0.2
 ## @brief 主动连接超时秒数
 CONNECT_TIMEOUT_SEC: float = 5.0
-## @brief 默认监听地址：全部网卡，便于边缘机从任意网卡连入
-DEFAULT_HOST: str = "0.0.0.0"
+## @brief 默认监听地址：直连RK3588板端的网卡IP，边缘机按config.ini的tcp.host连入
+DEFAULT_HOST: str = "192.168.137.1"
 ## @brief 默认监听端口，与 config.ini 的 tcp.port 一致
 DEFAULT_PORT: int = 9000
 ## @brief 事件类型：链路状态变化

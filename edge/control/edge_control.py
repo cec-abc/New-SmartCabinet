@@ -540,6 +540,12 @@ class EdgeControl(BaseService, SignalSink, ICaptureSink, IRecognitionSink, IFram
     #  @param ack 应答帧
     #  @param requestId 上位机请求标识
     #  @return 应答帧副本列表，未收齐时为空
+    #  @note 新人读这里抓住一条数据流：
+    #           识别线程回完清单 ──存入 _aggregations[请求号][线程号]──▶ 收齐判定
+    #         每个采集线程各自拍各自的货位、各识别各的，谁的清单先回谁先入表；
+    #         全部线程（含失败的）都登记完毕后由 completeRequestIfReady 合并出帧。
+    #         本方法由识别回调线程调用；入表与出帧判定分两步加锁，保证
+    #         并发回调不会互相覆盖，也不会漏掉已经到齐的组合。
     def collectAggregatedFrames(self, workerId: int, ack: AckFrame,
                                 requestId: str) -> list[CachedEvent]:
         with self._stateLock:
@@ -556,9 +562,13 @@ class EdgeControl(BaseService, SignalSink, ICaptureSink, IRecognitionSink, IFram
     ## @brief 收口判定：上报线程与失败线程合并覆盖到期望线程数就出帧
     #  @param requestId 上位机请求标识
     #  @return 应答帧副本列表，未收齐时为空
-    #  @note 判定、清表与登记已完成应答都在同一把锁内完成，保证并发只出一次帧，
-    #        也让重复请求复用取到完整应答而不是半成品。锁内调用的降级条目提供器
-    #        由装配层注入，只允许按对照表做内存计算，不得回调控制层或做阻塞 IO。
+    #  @note 收敛规则一句话：上报的 ∪ 失败的 ≥ 期望线程数 → 立即出帧。
+    #        也就是说"识别成功的交清单，识别失败的按未识别补条目"，
+    #        两条路都计入进度，绝不因某一路失败而拖到聚合超时才答复。
+    #        三条红线（新人改动前必读）：
+    #        ①判定/清表/登记已完成应答在同一把锁内，保证并发只出一次帧；
+    #        ②重复请求按在途次数回等量份的同一结果（同一请求只回同一结果）；
+    #        ③锁内的降级条目提供器只许做内存计算，不得回调控制层或阻塞 IO。
     def completeRequestIfReady(
         self, requestId: str, reason: str = "实时收齐",
     ) -> list[CachedEvent]:
@@ -919,6 +929,14 @@ class EdgeControl(BaseService, SignalSink, ICaptureSink, IRecognitionSink, IFram
 
     ## @brief 扫描超过聚合等待上限的在途请求，降级补齐后出帧
     #  @return 应答帧列表，没有超期请求时为空
+    #  @note 这是应答的最后兜底（新人按"三层防线"理解收敛）：
+    #        第1层 实时收齐——各线程清单到齐即出帧（completeRequestIfReady）；
+    #        第2层 失败补齐——某线程报错立即按未识别登记（markWorkerFailed）；
+    #        第3层 本方法兜底——谁都没吭声（如相机拔线、分时卡死），
+    #        聚合等待超时（config: aggregation_timeout_sec，默认5秒）后，
+    #        把所有没上报的线程一律按失败补齐出帧，保证上位机一定收到应答。
+    #        由应答排空线程周期调用；出帧复用 completeRequestIfReady，
+    #        收敛原因标记为"兜底超时"，日志里见到它就该查采集层为何没回。
     def collectExpiredFrames(self) -> list[CachedEvent]:
         now = monotonic()
         with self._stateLock:
@@ -942,12 +960,6 @@ class EdgeControl(BaseService, SignalSink, ICaptureSink, IRecognitionSink, IFram
             frames.extend(self.completeRequestIfReady(requestId, reason="兜底超时"))
         return frames
 
-    ## @brief 供验收举证：注入的信号键
-    #  @note 只读观测口，被定向与集成用例按方法名调用，按引用关系保留
-    #  @return 键列表
-    def getHandlerKeys(self) -> list[str]:
-        return sorted(self._asyncHandlers)
-
     ## @brief 供验收举证：停机轨迹
     #  @note 只读观测口，被定向与集成用例按方法名调用，按引用关系保留
     #  @return 步骤列表
@@ -958,16 +970,6 @@ class EdgeControl(BaseService, SignalSink, ICaptureSink, IRecognitionSink, IFram
     ## @brief 供验收举证：待分发条数
     #  @note 只读观测口，被定向与集成用例按方法名调用，按引用关系保留
     #  @return 队列长度
-    def getOutboxCount(self) -> int:
-        with self._stateLock:
-            return len(self._outbox)
-
-    ## @brief 供验收举证：链路就绪标记
-    #  @note 只读观测口，被定向与集成用例按方法名调用，按引用关系保留
-    #  @return 就绪返回 True
-    def isLinkUp(self) -> bool:
-        with self._stateLock:
-            return self._linkUp
 
     ## @brief 供验收举证：当前请求标识
     #  @note 只读观测口，被定向与集成用例按方法名调用，按引用关系保留
@@ -979,38 +981,18 @@ class EdgeControl(BaseService, SignalSink, ICaptureSink, IRecognitionSink, IFram
     ## @brief 供验收举证：已完成请求的应答记录条数
     #  @note 只读观测口，被定向与集成用例按方法名调用，按引用关系保留
     #  @return 记录条数
-    def getCompletedAckCount(self) -> int:
-        with self._stateLock:
-            return len(self._completedAcks)
 
-    ## @brief 供验收举证：在途请求条数
+    ## @brief 供验收举证：链路就绪标记
     #  @note 只读观测口，被定向与集成用例按方法名调用，按引用关系保留
-    #  @return 在途请求条数
-    def getPendingRequestCount(self) -> int:
+    #  @return 就绪返回 True
+    def isLinkUp(self) -> bool:
         with self._stateLock:
-            return len(self._pendingRequests)
+            return self._linkUp
 
-    ## @brief 供验收举证：在途聚合表条数
+    ## @brief 供验收举证：当前请求标识
     #  @note 只读观测口，被定向与集成用例按方法名调用，按引用关系保留
-    #  @return 聚合表条数
-    def getAggregationCount(self) -> int:
-        with self._stateLock:
-            return len(self._aggregations)
+    #  @return 请求标识
 
-    ## @brief 供验收举证：识别忙时丢弃的帧轮数
-    #  @note 只读观测口，被定向与集成用例按方法名调用，按引用关系保留
-    #  @return 累计丢帧次数
     def getDroppedFrameCount(self) -> int:
         return self._wiring.droppedFrameCountProbe()
 
-    ## @brief 返回仅统计 FRAME_PARSE 的累计坏帧数，用于运行期诊断
-    #  @return 累计坏帧数
-    def getFrameErrorCount(self) -> int:
-        with self._stateLock:
-            return self._frameErrorCount
-
-    ## @brief 返回全未知清单告警累计数，用于运行期诊断识别退化
-    #  @return 累计全未知告警数
-    def getAllUnknownCount(self) -> int:
-        with self._stateLock:
-            return self._allUnknownCount

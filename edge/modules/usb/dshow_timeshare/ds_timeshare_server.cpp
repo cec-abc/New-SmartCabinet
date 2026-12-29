@@ -262,7 +262,8 @@ int main(int argc, char** argv) {
         if (line[0] == 'Q') break;
         if (line[0] != 'F') continue;
         int idx = atoi(line + 1);
-        if (idx < 1 || idx > maxIdx || graphs[idx].graph == NULL) { printf("ERR bad_idx\n"); fflush(stdout); continue; }
+        // graph==NULL 表示需要重建，不得当成非法索引跳过，交给下方循环重建
+        if (idx < 1 || idx > maxIdx) { printf("ERR bad_idx\n"); fflush(stdout); continue; }
         CamGraph& g = graphs[idx];
         static BYTE outBuf[MAX_BYTES];
         long flen = 0;
