@@ -1,7 +1,0 @@
-opencv-python
-numpy
-ultralytics
-onnxruntime
-onnx
-onnxslim
-cython

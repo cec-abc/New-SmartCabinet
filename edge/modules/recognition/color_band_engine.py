@@ -47,9 +47,10 @@ from edge.modules.recognition.recognition_utils import (
 ## @brief 生产ROI色带识别引擎：单货位唯一ROI→色带识别→三态判定→四键条目
 ## @author 袁燕
 
-## @brief 引擎读取的三份配置文件名（与生产config目录一致）
+## @brief 引擎读取的两份配置文件名：色卡 + 融合定位表(含ROI/归属/层号/映射)
 COLOR_PALETTE_FILE_NAME: str = "color_palette.xml"
-MAPPING_FILE_NAME: str = "mapping.xml"
+## @brief 映射表已融入 color_band_roi.xml，仍指向它以便 MappingLoader 读取
+MAPPING_FILE_NAME: str = COLOR_BAND_ROI_FILE_NAME
 ## @brief 色带ROI识别默认参数；与标定软件口径一致
 DEFAULT_SCAN_WINDOW: int = 10
 DEFAULT_SCAN_STEP: int = 2
@@ -173,6 +174,18 @@ class ColorBandEngine:
             for bandRoi in camera.positions
             if bandRoi.isCalibration
         ]
+
+    ## @brief 查询负责指定层的采集线程编号（按定位表 camera.layer 直接绑定）
+    #  @param layer 层号：0=全柜返回空集(表示不限)，1~5=该层绑定的workerId集合
+    #  @return workerId 集合；无匹配或未装载时返回空集
+    def workerIdsForLayer(self, layer: int) -> set[int]:
+        if layer <= 0 or not self._loaded or self._layout is None:
+            return set()
+        return {
+            camera.workerId
+            for camera in self._layout.cameras
+            if camera.layer == layer
+        }
 
     ## @brief 解码JPEG并转HSV；按ROI基准分辨率给出缩放系数
     def _decodeFrame(self, image: FrameImage) -> tuple[Any, Any, float, float]:

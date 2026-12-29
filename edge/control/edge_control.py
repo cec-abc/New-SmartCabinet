@@ -215,8 +215,14 @@ class EdgeControl(BaseService, SignalSink, ICaptureSink, IRecognitionSink, IFram
         self._stopTrace: list[str] = []
         ## @brief 已完成请求的应答记录，供同一 request_id 重复请求时复用
         self._completedAcks: dict[str, CachedEvent] = {}
+        ## @brief 每个已完成应答对应的查询层号；幂等复用须层号一致，否则视为新请求重采
+        self._completedAckLayers: dict[str, int] = {}
         ## @brief 在途请求计数，同一 request_id 只允许一次扫描
         self._pendingRequests: dict[str, int] = {}
+        ## @brief 每个请求对应的层号(0=全柜，1~5=指定层)；出帧时按层裁剪应答清单
+        self._requestLayers: dict[str, int] = {}
+        ## @brief 每个请求实际抓取的worker集合；按层抓时只等这些worker收敛
+        self._requestExpectedWorkers: dict[str, set[int]] = {}
         ## @brief 期望的采集线程数，收齐后才合并成一帧应答
         self._expectedWorkerCount: int = expectedWorkerCount
         ## @brief 在途聚合表，键是请求标识，值是各采集线程的清单
@@ -322,7 +328,10 @@ class EdgeControl(BaseService, SignalSink, ICaptureSink, IRecognitionSink, IFram
     def clearRuntimeState(self) -> None:
         with self._stateLock:
             self._pendingRequests.clear()
+            self._requestLayers.clear()
+            self._requestExpectedWorkers.clear()
             self._completedAcks.clear()
+            self._completedAckLayers.clear()
             self._aggregations.clear()
             self._ackTemplates.clear()
             self._failedWorkers.clear()
@@ -356,12 +365,16 @@ class EdgeControl(BaseService, SignalSink, ICaptureSink, IRecognitionSink, IFram
             if self._stopping:
                 return True
             self._requestId = requestId
-        ## 同一请求只处理一次：同一 request_id 只做一次扫描，重复请求直接复用上次应答
-        if self.reuseCompletedAck(requestId):
+        ## 请求语义 = (request_id, layer)：层号一并参与幂等判定，避免编号复用误回旧应答
+        layer = int(signal.get("layer", 0) or 0)
+        if self.reuseCompletedAck(requestId, layer):
             return True
         if not self.markRequestPending(requestId):
             self._logger.info(MODULE_NAME, f"请求 {requestId} 正在处理, 不重复触发扫描")
             return True
+        ## 登记本请求的查询层号(0=全柜，1~5=指定层)；协议层已校验合法性
+        with self._stateLock:
+            self._requestLayers[requestId] = layer
         try:
             handler(signal)
         except EdgeError as error:
@@ -401,14 +414,26 @@ class EdgeControl(BaseService, SignalSink, ICaptureSink, IRecognitionSink, IFram
 
     ## @brief 重复请求命中处理：把上次应答重新入队，不重复触发采集与识别
     #  @param requestId 请求标识
+    #  @param layer 本次查询层号；与上次应答层号不同则视为新请求、清旧缓存重采
     #  @return 命中并已重新入队返回 True
-    def reuseCompletedAck(self, requestId: str) -> bool:
+    def reuseCompletedAck(self, requestId: str, layer: int = 0) -> bool:
         if not requestId:
             return False
         with self._stateLock:
             cached = self._completedAcks.get(requestId)
-        if cached is None:
-            return False
+            if cached is None:
+                return False
+            oldLayer = self._completedAckLayers.get(requestId, 0)
+            if oldLayer != layer:
+                ## 同一 request_id 但查询层号变了(如模拟器重连后编号复用)，
+                #  语义已是新请求，不能复用旧应答，清掉旧缓存走正常采集裁剪
+                self._completedAcks.pop(requestId, None)
+                self._completedAckLayers.pop(requestId, None)
+                self._logger.info(
+                    MODULE_NAME,
+                    f"请求 {requestId} 层号由 {oldLayer} 变为 {layer}，按新请求重新采集",
+                )
+                return False
         self.enqueueFrame(dict(cached))
         self._logger.info(MODULE_NAME, f"幂等复用请求 {requestId} 的上次应答")
         return True
@@ -439,6 +464,17 @@ class EdgeControl(BaseService, SignalSink, ICaptureSink, IRecognitionSink, IFram
             return
         with self._stateLock:
             self._pendingRequests.pop(requestId, None)
+
+    ## @brief 登记某请求实际抓取的worker集合；按层抓时聚合只等这些worker
+    #  @param requestId 上位机请求标识
+    #  @param workerIds 本轮实际触发的worker编号集合
+    #  @return 无
+    def setRequestExpectedWorkers(self, requestId: str,
+                                  workerIds: set[int]) -> None:
+        if not requestId:
+            return
+        with self._stateLock:
+            self._requestExpectedWorkers[requestId] = set(workerIds)
 
     ## @brief 自检预留空接口（D-01）；带模块前缀规避全局重名
     #  @return 无
@@ -515,7 +551,6 @@ class EdgeControl(BaseService, SignalSink, ICaptureSink, IRecognitionSink, IFram
                             requestId: str) -> None:
         for frame in self.collectAggregatedFrames(workerId, ack, requestId):
             self.enqueueFrame(frame)
-        self._logger.info(MODULE_NAME, f"识别完成 worker={workerId} req={requestId}")
 
     ## @brief 帧流回调：一轮双路取帧完成，转调识别门面触发一次扫描
     #  @param workerId 线程编号
@@ -577,9 +612,22 @@ class EdgeControl(BaseService, SignalSink, ICaptureSink, IRecognitionSink, IFram
                 return []
             reported = set(self._aggregations.get(requestId, {}))
             failed = set(self._failedWorkers.get(requestId, set()))
-            if len(reported | failed) < self._expectedWorkerCount:
+            ## 按层抓时只等本请求实际触发的worker；全柜时为全部worker
+            expectedSet = self._requestExpectedWorkers.get(requestId)
+            if expectedSet is not None:
+                reported &= expectedSet
+                failed &= expectedSet
+            expectedCount = (
+                len(expectedSet) if expectedSet is not None
+                else self._expectedWorkerCount
+            )
+            if len(reported | failed) < expectedCount:
                 return []
-            workerItems = dict(self._aggregations.get(requestId, {}))
+            self._requestExpectedWorkers.pop(requestId, None)
+            workerItems = {
+                wid: items for wid, items in self._aggregations.get(requestId, {}).items()
+                if expectedSet is None or wid in expectedSet
+            }
             self._aggregations.pop(requestId, None)
             self._failedWorkers.pop(requestId, None)
             self._scanDeadlines.pop(requestId, None)
@@ -591,9 +639,17 @@ class EdgeControl(BaseService, SignalSink, ICaptureSink, IRecognitionSink, IFram
             template = self._ackTemplates.pop(requestId, None)
             ## 在途重复请求次数：同一请求回同样内容的应答应答次数，满足"只回同一结果"
             seen = self._pendingRequests.pop(requestId, 0)
+            layer = self._requestLayers.pop(requestId, 0)
             merged, duplicates = self.mergeWorkerItems(workerItems)
             ## 失败线程的货位按未识别补齐，保证清单覆盖全部已登记货位
             merged.extend(self.buildDegradedItems(sorted(failed - reported)))
+            ## 按层裁剪应答：layer=0 全柜，1~5 只保留 position 前缀匹配的货位
+            if layer > 0:
+                prefix = f"{layer:02d}-"
+                merged = [
+                    item for item in merged
+                    if str(self.readItemPosition(item)).startswith(prefix)
+                ]
             merged.sort(key=self.readItemPosition)
             frame = self.buildAggregatedFrame(
                 template if template is not None else self.buildEmptyAck(requestId),
@@ -601,9 +657,12 @@ class EdgeControl(BaseService, SignalSink, ICaptureSink, IRecognitionSink, IFram
             )
             if requestId:
                 self._completedAcks[requestId] = dict(frame)
+                self._completedAckLayers[requestId] = layer
                 ## 只保留最近若干条，超限丢弃最旧
                 while len(self._completedAcks) > MAX_COMPLETED_REQUESTS:
-                    del self._completedAcks[next(iter(self._completedAcks))]
+                    oldest = next(iter(self._completedAcks))
+                    del self._completedAcks[oldest]
+                    self._completedAckLayers.pop(oldest, None)
         for duplicate in duplicates:
             self._logger.error(MODULE_NAME, f"货位 {duplicate} 重复上报, 保留第一条")
         ## 同一请求的重复上报次数决定应答帧数，各帧内容完全相同；
@@ -651,7 +710,10 @@ class EdgeControl(BaseService, SignalSink, ICaptureSink, IRecognitionSink, IFram
             if cached is None:
                 cached = dict(self.buildEmptyAck(requestId))
                 self._completedAcks[requestId] = cached
+                self._completedAckLayers[requestId] = self._requestLayers.get(requestId, 0)
                 self._pendingRequests.pop(requestId, None)
+                self._requestLayers.pop(requestId, None)
+                self._requestExpectedWorkers.pop(requestId, None)
                 self._scanDeadlines.pop(requestId, None)
                 self._aggregations.pop(requestId, None)
                 self._failedWorkers.pop(requestId, None)

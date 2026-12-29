@@ -5,7 +5,7 @@ import socket
 from queue import Queue
 from threading import Event, Lock, Thread
 
-from edge.lab.host_comm_sim.protocol import decodeFrame, encodeFrame
+from edge.tools.host_comm_sim.protocol import decodeFrame, encodeFrame
 
 ## @file edge/lab/host_comm_sim/link_monitor.py
 ## @brief 真实 TCP 链路：监听/主动连接两种模式，按换行切帧，收发原文通过队列推给界面

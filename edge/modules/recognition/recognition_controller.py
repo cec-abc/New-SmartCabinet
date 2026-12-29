@@ -141,8 +141,6 @@ class RecognitionController(BaseService):
             worker = self.buildRecognitionWorker(workerId, requestId, frames)
             self._workers[workerId] = worker
             worker.start()
-        if self._logger is not None:
-            self._logger.info(MODULE_NAME, f"已拉起 worker-{workerId}")
         return True
 
     ## @brief 自检预留空接口；带模块前缀规避与 c4 全局重名

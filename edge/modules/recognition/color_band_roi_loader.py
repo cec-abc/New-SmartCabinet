@@ -34,20 +34,25 @@ MIN_ROI_SIZE: int = 1
 
 @dataclass(frozen=True)
 class BandRoi:
-    """单个货位的色带ROI四角点（参考分辨率坐标）。"""
+    """单个货位的色带ROI四角点（参考分辨率坐标）与映射信息。"""
     position: str
     x1: int
     y1: int
     x2: int
     y2: int
     isCalibration: bool = True
+    ## 映射信息：toolId/色号/互换组，随定位表一并承载（mapping.xml已融入）
+    toolId: str = ""
+    colorCodes: tuple[int, ...] = ()
+    group: str = ""
 
 
 @dataclass(frozen=True)
 class CameraBandRois:
-    """单路相机的色带ROI集合。"""
+    """单路相机的色带ROI集合；layer 为该相机负责的层号(1~5)。"""
     workerId: int
     positions: tuple[BandRoi, ...]
+    layer: int = 0
 
 
 @dataclass(frozen=True)
@@ -101,13 +106,35 @@ def _parseBoolAttr(element: ET.Element, name: str, default: bool) -> bool:
     return default
 
 
-## @brief 解析单个货位ROI
+## @brief 解析货位的映射属性（toolId/色号/互换组）；缺省返回空值
+def _parseMappingAttrs(element: ET.Element, position: str) -> tuple[str, tuple[int, ...], str]:
+    toolId = element.get("toolId", "").strip()
+    colorText = element.get("colorCodes", "").strip()
+    codes: tuple[int, ...] = ()
+    if colorText:
+        parts = [part.strip() for part in colorText.split(",")]
+        try:
+            codes = tuple(int(part) for part in parts)
+        except ValueError as error:
+            raise EdgeError(
+                ErrorCode.CONFIG, f"色带ROI货位 {position} 色号非法: {colorText}",
+            ) from error
+    group = element.get("group", "").strip()
+    return toolId, codes, group
+
+
+## @brief 解析单个货位ROI；骨架货位(isCalibration=0且无roi节点)仅保留归属、坐标置0
 def _buildBandRoi(element: ET.Element) -> BandRoi:
     position = element.get("id", "").strip()
     if not re.fullmatch(POSITION_PATTERN, position):
         raise EdgeError(ErrorCode.CONFIG, f"色带ROI货位号格式非法: {position}")
+    isCalibration = _parseBoolAttr(element, "isCalibration", True)
+    toolId, codes, group = _parseMappingAttrs(element, position)
     roiNode = element.find("roi")
     if roiNode is None:
+        ## 未标定骨架货位：只承载"货位→相机"归属与映射，不参与识别
+        if not isCalibration:
+            return BandRoi(position, 0, 0, 0, 0, False, toolId, codes, group)
         raise EdgeError(ErrorCode.CONFIG, f"色带ROI货位 {position} 缺少 roi")
     x1 = _parseIntAttr(roiNode, "x1", MIN_COORDINATE, MAX_COORDINATE, position)
     y1 = _parseIntAttr(roiNode, "y1", MIN_COORDINATE, MAX_COORDINATE, position)
@@ -118,15 +145,16 @@ def _buildBandRoi(element: ET.Element) -> BandRoi:
             ErrorCode.CONFIG,
             f"色带ROI货位 {position} 尺寸非法: ({x1},{y1})-({x2},{y2})",
         )
-    isCalibration = _parseBoolAttr(element, "isCalibration", True)
-    return BandRoi(position, x1, y1, x2, y2, isCalibration)
+    return BandRoi(position, x1, y1, x2, y2, isCalibration, toolId, codes, group)
 
 
-## @brief 解析单路相机
+## @brief 解析单路相机（含层号 layer 属性）
 def _buildCamera(element: ET.Element) -> CameraBandRois:
     workerId = _parseIntAttr(
         element, "workerId", MIN_WORKER_ID, MAX_WORKER_ID, "camera",
     )
+    layerText = element.get("layer", "").strip()
+    layer = int(layerText) if layerText.isdigit() else 0
     positions = tuple(
         _buildBandRoi(node) for node in element.findall("position")
     )
@@ -134,7 +162,7 @@ def _buildCamera(element: ET.Element) -> CameraBandRois:
         raise EdgeError(
             ErrorCode.CONFIG, f"色带ROI相机 workerId={workerId} 没有货位",
         )
-    return CameraBandRois(workerId, positions)
+    return CameraBandRois(workerId, positions, layer)
 
 
 ## @brief 色带ROI定位装载器

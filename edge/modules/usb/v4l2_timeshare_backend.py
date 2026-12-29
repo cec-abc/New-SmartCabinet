@@ -74,6 +74,8 @@ def resolveVideoDomain(index: int) -> str:
     return f"usb{digits}" if digits else DEFAULT_DOMAIN
 
 
+## @brief 一个分时域的常驻server进程封装：
+## @brief #        持有子进程与域内串行锁，grab按轮取帧，close收口子进程
 class _TimeshareSession:
     ## @brief 常驻 V4L2 分时服务会话，进程内单例，懒启动
     #  @param scriptPath 常驻服务脚本路径
@@ -219,6 +221,8 @@ def getSession(width: int, height: int, indexes: list[int],
         return session
 
 
+## @brief 注入CameraDevice的虚拟采集句柄：readJpeg直透server的JPEG，
+## @brief #        省去解码-重编码往返；isOpened恒真、release不关停常驻服务
 class V4l2TimeshareCapture:
     ## @brief 注入到 CameraDevice._capture 的虚拟采集句柄；read() 走分时串行取帧
     #  @note 不实现 set()：对焦/变焦在 CameraDevice._setCameraControlProperty 中识别

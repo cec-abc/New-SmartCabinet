@@ -223,7 +223,8 @@ MAPPING_TABLE_VERSION: int = 0
 ## @brief 未绑定采集门面时的占位动作
 #  @param requestId 请求标识
 #  @return 恒为 False
-def rejectCaptureRequest(requestId: str) -> bool:
+def rejectCaptureRequest(requestId: str, layer: int = 0) -> bool:
+    del layer
     return False
 
 
@@ -239,19 +240,20 @@ class CaptureTrigger:
     #  @return 无
     def __init__(self) -> None:
         ## @brief 绑定的采集动作
-        self._action: Callable[[str], bool] = rejectCaptureRequest
+        self._action: Callable[[str, int], bool] = rejectCaptureRequest
 
     ## @brief 绑定采集动作
     #  @param action 采集动作（注入）
     #  @return 无
-    def bind(self, action: Callable[[str], bool]) -> None:
+    def bind(self, action: Callable[[str, int], bool]) -> None:
         self._action = action
 
     ## @brief 触发一次扫描
     #  @param requestId 上位机请求标识
+    #  @param layer 查询层号(0=全柜，1~5=指定层)
     #  @return 触发成功返回 True
-    def triggerCapture(self, requestId: str) -> bool:
-        return self._action(requestId)
+    def triggerCapture(self, requestId: str, layer: int = 0) -> bool:
+        return self._action(requestId, layer)
 
 
 ## @brief 摄像头状态句柄：装配期绑定真实采集门面，业务期只调用
@@ -310,13 +312,15 @@ class RecognitionCapability:
     ## @brief 按识别可用性决定请求出口：不可用回空清单，可用则触发采集
     #  @param requestId 上位机请求标识
     #  @param trigger 采集触发句柄（注入）
+    #  @param layer 查询层号(0=全柜，1~5=指定层)
     #  @return 无
-    def routeCapture(self, requestId: str, trigger: CaptureTrigger) -> None:
+    def routeCapture(self, requestId: str, trigger: CaptureTrigger,
+                     layer: int = 0) -> None:
         if not self._available:
             ## 识别能力不可用时立刻回空清单，让上位机马上看到结果而非干等重发超时
             self._emptyAckEmitter(requestId)
             return
-        trigger.triggerCapture(requestId)
+        trigger.triggerCapture(requestId, layer)
 
 
 ## @brief 全部构造注入参数集合；app_init 不读全局状态、不做业务判断
@@ -619,7 +623,8 @@ def buildPeriodicFrame(
 def handleRecognizeReq(signal: DecodedSignal, trigger: CaptureTrigger,
                        capability: RecognitionCapability) -> None:
     requestId = str(signal.get(WIRE_REQUEST_ID_KEY, ""))
-    capability.routeCapture(requestId, trigger)
+    layer = int(signal.get("layer", 0) or 0)
+    capability.routeCapture(requestId, trigger, layer)
 
 
 ## @brief 校验并归一化 color_codes：恰 5 个 255（不判断位）或 0~5，非法返回 None
@@ -812,6 +817,16 @@ def bindFastOfflineFailure(control: EdgeControl, parts: AssemblyParts) -> None:
 #  @param control 控制层门面
 #  @param requestId 上位机请求标识
 #  @return 无
+## @brief 取引擎中负责指定层的worker集合；引擎不支持时返回空集(退化为全柜抓)
+#  @param engine 识别引擎(IRecognitionEngine)
+#  @param layer 层号(1~5)
+#  @return workerId 集合
+def _engineWorkerIdsForLayer(engine: IRecognitionEngine, layer: int) -> set[int]:
+    probe = getattr(engine, "workerIdsForLayer", None)
+    return set(probe(layer)) if callable(probe) else set()
+
+
+## @brief 经控制层回一份空清单应答（识别不可用/该层无相机的出口）
 def emitEmptyAck(control: EdgeControl, requestId: str) -> None:
     control.completeWithEmptyAck(requestId)
 
@@ -840,8 +855,19 @@ def buildSystem(parts: AssemblyParts) -> EdgeControl:
         parts.heartIntervalSec, parts.buildHeartbeat,
         control, safeFrameLimitBytes=parts.safeFrameLimitBytes,
     )
-    def startCaptureForOnlineWorkers(requestId: str) -> bool:
-        return invokeStartCapture(usb, requestId, workerIds=onlineWorkerIds(parts))
+    def startCaptureForOnlineWorkers(requestId: str, layer: int = 0) -> bool:
+        online = set(onlineWorkerIds(parts))
+        if layer > 0:
+            ## 按层抓：只抓负责该层的在线 worker；交叉表来自ROI归属(零额外配置)
+            layerWorkers = _engineWorkerIdsForLayer(parts.engine, layer)
+            online &= layerWorkers
+        if not online:
+            ## 该层无在线相机：直接回空清单，不让上位机干等聚合超时
+            emitEmptyAck(control, requestId)
+            return True
+        ## 告知聚合层本轮只等这些worker收敛，否则按层抓会一直等未抓的worker到超时
+        control.setRequestExpectedWorkers(requestId, online)
+        return invokeStartCapture(usb, requestId, workerIds=sorted(online))
 
     parts.captureTrigger.bind(startCaptureForOnlineWorkers)
     parts.cameraStatus.bindReader(partial(readCameraStatus, usb))
@@ -1074,6 +1100,7 @@ def buildCameraAddressResolver(binding: CameraBinding,
         return resolvePnp
     return None
 
+## @brief 懒加载cv2/numpy图像库；导入失败转配置错误
 def loadImageLibrary() -> Any:
     try:
         ## 图像处理库是可选依赖，只能在函数体内导入
@@ -1506,6 +1533,7 @@ def readCameraFrameProfile(config: IConfig, cameraIndex: int,
     return (max(0, width), max(0, height), fourcc)
 
 
+## @brief 装配识别引擎的全部输入：三表装载、worker分组、聚合参数
 def buildRecognitionInputs(config: IConfig, layout: CaptureLayout,
                            infra: Infrastructure) -> RecognitionInputs:
     ## 采集分辨率：逐路键优先，缺失时回退全局 0（相机驱动默认档）

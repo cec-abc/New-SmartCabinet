@@ -39,6 +39,8 @@ IDENTITY_PNP_MISSING: str = "pnp-missing"
 IDENTITY_PATH_MISSING: str = "path-missing"
 ## @brief DirectShow设备枚举工具相对edge根目录的路径
 DSHOW_ENUM_TOOL_REL: str = "tools/dshow_enum/enum_dshow.exe"
+## @brief sysfs路径里的USB根控制器前缀（形如 .../usb1/1-1/...）
+USB_BUS_PREFIX: str = "/usb"
 
 
 @dataclass(frozen=True)
@@ -58,6 +60,7 @@ _USB_LOCATION_SNAPSHOT_LOCK: Lock = Lock()
 
 
 @dataclass(frozen=True)
+## @brief 一个CAM路号的最终绑定结果：路号→稳定身份→解析后设备地址
 class CameraBinding:
     ## @brief 逻辑路号，CAM1为1
     cameraIndex: int
@@ -80,6 +83,7 @@ def _normalizeIdentity(value: object) -> str:
     return "" if text.lower() in EMPTY_IDENTITY_VALUES else text
 
 
+## @brief 按身份文本形态判类型：/dev路径、USB位置、数字索引、PnP实例、GUID
 def _identityType(identity: str) -> str:
     if identity.startswith("/dev/"):
         return "path"
@@ -92,6 +96,7 @@ def _identityType(identity: str) -> str:
     return "guid"
 
 
+## @brief 读config里的camera_identity_1..N，空值忽略，返回路号→身份表
 def readCameraIdentities(
     config: Mapping[str, object], cameraCount: int,
 ) -> dict[int, str]:
@@ -105,6 +110,7 @@ def readCameraIdentities(
     return result
 
 
+## @brief 读身份探测上限；越界回退默认值，防脏配置撑爆枚举
 def readIdentityProbeMax(config: Mapping[str, object]) -> int:
     raw = config.get(CAMERA_IDENTITY_PROBE_MAX_KEY, DEFAULT_CAMERA_IDENTITY_PROBE_MAX)
     try:
@@ -122,6 +128,7 @@ def readIdentityProbeMax(config: Mapping[str, object]) -> int:
     return value
 
 
+## @brief 探测用途的cv2句柄：打开指定索引，失败返回None
 def _openProbeCapture(imageLibrary: Any, index: int) -> Any | None:
     backend = getattr(imageLibrary, "CAP_DSHOW", None)
     try:
@@ -134,6 +141,7 @@ def _openProbeCapture(imageLibrary: Any, index: int) -> Any | None:
         return None
 
 
+## @brief 解析DirectShow枚举器输出行→(索引,设备路径)；非法行返回None
 def _parseDshowEnumLine(line: str) -> tuple[int, str] | None:
     if not line.startswith("DSHOW="):
         return None
@@ -239,14 +247,17 @@ def probeCameraGuids(imageLibrary: Any, probeMax: int) -> dict[str, int]:
     return guidToIndex
 
 
+## @brief GUID统一为大写去括号形态，保证比对一致
 def _normalizeGuid(value: str) -> str:
     return "".join(char for char in value.lower() if char.isalnum())
 
 
+## @brief PnP实例ID统一大写，保证比对一致
 def _normalizePnpId(value: str) -> str:
     return re.sub(r"[^a-z0-9]", "", value.lower())
 
 
+## @brief 从候选索引里挑一个未被占用的绑定索引，避免多路抢同一设备
 def _claimBindingIndex(usedIndexes: set[int], index: int,
                        cameraIndex: int) -> None:
     """登记设备索引；重复绑定时立即报配置错误。"""
@@ -355,6 +366,7 @@ def _readPnpCameraInstances(forceRefresh: bool = False) -> list[str]:
         key=_normalizePnpId,
     )
 
+## @brief 按PnP实例ID把身份解析成数字索引；未命中回退fallback
 def resolvePnpIdentityToIndex(identity: str, fallbackIndex: int,
                               forceRefresh: bool = False) -> int:
     """Windows下把PnP实例ID映射到OpenCV索引；目标设备不存在时抛错。"""
@@ -374,6 +386,9 @@ def resolvePnpIdentityToIndex(identity: str, fallbackIndex: int,
     )
 
 
+## @brief 绑定总入口：把CAM1..N逐路解析成设备地址。
+## @brief #        支持USB位置/PnP/GUID/路径四种稳定身份；身份当前缺失时
+## @brief #        标记为*-missing（绝不拿别的相机顶替），现场按提示检查插位
 def resolveCameraBindings(
     cameraIndices: Sequence[int],
     identities: Mapping[int, str],
@@ -463,13 +478,74 @@ def resolveCameraBindings(
     return bindings
 
 
+## @brief 提取绑定结果里的设备地址列表（按CAM顺序）
 def bindingAddresses(bindings: Sequence[CameraBinding]) -> list[str]:
     return [binding.deviceAddr for binding in bindings]
 
 
+## @brief 绑定结果一行摘要：CAMn=身份→地址，供日志与界面显示
 def bindingSummary(bindings: Sequence[CameraBinding]) -> str:
     parts: list[str] = []
     for binding in bindings:
         identity = binding.identity or "index"
         parts.append(f"CAM{binding.cameraIndex}={identity}→{binding.deviceAddr}")
     return " ".join(parts)
+
+
+## @brief 在线USB摄像头设备信息（供标注软件"扫描设备→绑定CAM"功能使用）
+@dataclass(frozen=True)
+class UsbVideoDevice:
+    ## @brief 设备节点路径，如 /dev/video75
+    devicePath: str
+    ## @brief 节点号，如 75
+    index: int
+    ## @brief 设备名称，如 "QHD CAMERA: FicVideo"
+    name: str
+    ## @brief USB物理端口路径，如 "1-1.3.4" 或 "7-1"；同一物理口两节点相同，用于去重
+    usbPort: str
+    ## @brief 所属USB根控制器，如 "usb1" / "usb7"
+    bus: str
+
+
+## @brief 扫描当前在线的USB摄像头（Linux V4L2；Windows 返回空列表）
+#  @details 从 /sys/class/video4linux/videoN 读取 name 与 sysfs 路径，只保留
+#           /usbN/ 下的真实USB摄像头（排除 rkcif/rkisp 等板载内部节点）；
+#           同一物理摄像头会产生两个 video 节点(视频流+metadata)，按 usbPort 去重
+#           取最小节点号（视频流节点）。
+#  @return 按节点号升序的 UsbVideoDevice 列表
+def listUsbVideoDevices() -> list[UsbVideoDevice]:
+    if _isWindows():
+        return []
+    root = Path("/sys/class/video4linux")
+    if not root.is_dir():
+        return []
+    byPort: dict[str, UsbVideoDevice] = {}
+    for entry in root.glob("video[0-9]*"):
+        match = re.fullmatch(r"video(\d+)", entry.name)
+        if match is None:
+            continue
+        index = int(match.group(1))
+        try:
+            name = (entry / "name").read_text(encoding="utf-8", errors="replace").strip()
+            devPath = str((entry / "device").resolve(strict=True)).replace("\\", "/")
+        except (OSError, RuntimeError):
+            continue
+        ## 匹配 /usbN/ 形式的根控制器；避免误匹配 usbdrd3_0 等控制器名
+        busMatch = re.search(r"/usb(\d+)/", devPath)
+        if busMatch is None:
+            ## 非 /usbN/ 路径（板载 rkcif/rkisp 等）跳过，只列真实USB摄像头
+            continue
+        bus = f"usb{busMatch.group(1)}"
+        ## USB物理端口：取根控制器之后去掉 :1.0 接口后缀的路径，作为稳定身份
+        rest = devPath[busMatch.end():].strip("/")
+        portTail = re.sub(r":\d+\.\d+$", "", rest)
+        usbPort = f"{bus}/{portTail}"
+        device = UsbVideoDevice(
+            devicePath=f"/dev/video{index}", index=index,
+            name=name, usbPort=usbPort, bus=bus,
+        )
+        ## 同一物理口多节点取最小节点号（视频流节点在前）
+        existing = byPort.get(usbPort)
+        if existing is None or index < existing.index:
+            byPort[usbPort] = device
+    return sorted(byPort.values(), key=lambda item: item.index)

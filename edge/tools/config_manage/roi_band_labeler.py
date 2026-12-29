@@ -66,6 +66,7 @@ ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 0.25, 16.0, 1.2
 PADDING = 6
 
 
+## @brief 读取config.ini为ConfigParser；失败抛错
 def readConfig() -> configparser.ConfigParser:
     parser = configparser.ConfigParser()
     parser.read(CONFIG_PATH, encoding='utf-8')
@@ -79,6 +80,7 @@ def readCameraIndices(parser: configparser.ConfigParser) -> list[int]:
     return indices or [1, 2]
 
 
+## @brief 读镜头光学参数键（焦点/变焦），缺失回退默认
 def readOpticalValue(parser: configparser.ConfigParser,
                      key: str, cameraIndex: int) -> float | None:
     """按相机路号读取焦点/变焦绝对值；路号1对应第1个逗号分隔值。"""
@@ -92,6 +94,7 @@ def readOpticalValue(parser: configparser.ConfigParser,
     return None
 
 
+## @brief 向相机下发焦点/变焦绝对位置（UVC属性）
 def applyFocusZoom(capture: Any, focus: float | None,
                    zoom: float | None) -> None:
     """下发现场固定对焦/变焦，保证取景清晰度和生产一致。"""
@@ -458,6 +461,7 @@ class RoiBandLabeler(tk.Tk):
                     self._drawRect(run.rect, color, 1)
 
 
+## @brief ROI色带标注工具入口
 def main() -> None:
     RoiBandLabeler().mainloop()
 

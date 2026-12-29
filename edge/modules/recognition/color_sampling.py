@@ -39,6 +39,7 @@ class ColorEntryLike(Protocol):
 
 
 @dataclass(frozen=True)
+## @brief 色环单点采样结果：位置、HSV与判定色号
 class RingColorSample:
     ## @brief 0~5 色号；未命中/不可信为 None
     code: int | None
@@ -51,6 +52,7 @@ class RingColorSample:
     reason: str = ""
 
 
+## @brief 取色卡条目的色号id；缺属性返回None
 def _entryCode(entry: ColorEntryLike) -> int:
     code = getattr(entry, "code", None)
     if code is None:
@@ -58,6 +60,7 @@ def _entryCode(entry: ColorEntryLike) -> int:
     return int(code)
 
 
+## @brief 判一个HSV像素是否落在某色卡的H/S/V闭区间内
 def hsvMatchesEntry(
     hsv: tuple[int, int, int], entry: ColorEntryLike, policy: str = "display_stable",
 ) -> bool:
@@ -112,6 +115,7 @@ def _normalizedColorEntries(
     return normalized
 
 
+## @brief 色环取色入口：在给定圆环上采样并按色卡判定色号
 def sampleRingColor(
     hsvFrame: np.ndarray, cx: float, cy: float, radius: float,
     entries: Sequence[ColorEntryLike] | dict[int, ColorEntryLike],

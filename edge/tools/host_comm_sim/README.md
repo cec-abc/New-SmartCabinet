@@ -34,7 +34,7 @@
 工作区根目录执行（Python 3.9+）：
 
 ```
-python -m edge.lab.host_comm_sim.simulator_gui
+python -m edge.tools.host_comm_sim.simulator_gui
 ```
 
 ## 五、字段口径

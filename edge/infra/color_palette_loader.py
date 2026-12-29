@@ -71,42 +71,6 @@ class ColorPalette:
     ## @brief 保留空位色的色号
     reservedId: int
 
-    ## @brief 按 HSV 值查色号；落在某色卡闭区间内返回该色号，未命中返回 None
-    #  @param h 色相（0~179）
-    #  @param s 饱和度（0~255）
-    #  @param v 明度（0~255）
-    #  @return 命中的色号，未命中为 None
-    #  @raises EdgeError 入参非有限或越界时抛出，code=CONFIG
-    def colorOf(self, h: int, s: int, v: int) -> int | None:
-        hue = requireInt(h, MIN_VALUE, MAX_HUE, "h")
-        saturation = requireInt(s, MIN_VALUE, MAX_CHANNEL, "s")
-        brightness = requireInt(v, MIN_VALUE, MAX_CHANNEL, "v")
-        for spec in self.colors:
-            ## 6色方案无白色；红色支持环形两段[H0,9]+[169,179]覆盖打印偏粉红纸
-            hueMatches = (
-                spec.hMin <= hue <= spec.hMax
-                or (spec.id == RED_COLOR_ID and RED_RING_SECOND_MIN <= hue <= MAX_HUE)
-            )
-            if (hueMatches
-                    and spec.sMin <= saturation <= spec.sMax
-                    and spec.vMin <= brightness <= spec.vMax):
-                return spec.id
-        return None
-
-    ## @brief 判断色号是否为 10 号保留空位色
-    #  @param colorId 待判断色号
-    #  @return 是空位色返回 True，否则 False
-    def is10(self, colorId: int) -> bool:
-        return colorId == self.reservedId
-
-
-## @brief 校验数值有限且落在闭区间：先判有限再比上下界（D-19）
-#  @param value 待校验数值
-#  @param low 下界（含）
-#  @param high 上界（含）
-#  @param label 数值名称，用于报错定位
-#  @return 校验后的整数值
-#  @raises EdgeError 非有限 / 非整数 / 越界时抛出，code=CONFIG
 def requireInt(value: float, low: int, high: int, label: str) -> int:
     if not math.isfinite(value):
         raise EdgeError(ErrorCode.CONFIG, f"调色板数值非有限: {label}={value}")

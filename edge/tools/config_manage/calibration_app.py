@@ -27,11 +27,13 @@ from edge.infra.camera_identity import (
     CAMERA_IDENTITY_KEY_PREFIX,
     CAMERA_IDENTITY_PROBE_MAX_KEY,
     CameraBinding,
+    listUsbVideoDevices,
     readCameraIdentities,
     resolveCameraBindings,
 )
 from edge.infra.color_code_constants import WILDCARD_CODE
 from edge.infra.color_palette_loader import ColorPaletteLoader
+from edge.infra.config_manager import resolvePlatformOverridePath
 from edge.infra.mapping_loader import MappingItem, MappingLoader
 from edge.infra.mapping_loader import normalizePosition as normalizeMappingPosition
 from edge.modules.recognition.color_band_roi import (
@@ -67,15 +69,13 @@ CAPTURE_JPEG_QUALITY: int = 95
 CAPTURE_TIME_FORMAT: str = "%Y%m%d_%H%M%S_%f"
 ## @brief 默认只读配置路径
 DEFAULT_CONFIG_PATH: Path = OUTPUT_DIR / "config.ini"
-## @brief 几何标定产物路径
-GEOMETRY_PATH: Path = OUTPUT_DIR / "geometry.xml"
 ## @brief 颜色表产物路径
 COLOR_PALETTE_PATH: Path = OUTPUT_DIR / "color_palette.xml"
-## @brief 映射表输入路径（启动时读取 position→toolId）
-MAPPING_PATH: Path = OUTPUT_DIR / "mapping.xml"
-## @brief 色带ROI定位产物路径；与五点geometry.xml分离，避免互相覆盖
+## @brief 色带ROI定位产物路径；唯一事实源，含全部货位归属/层号/映射与已标定ROI
 COLOR_BAND_ROI_PATH: Path = OUTPUT_DIR / "color_band_roi.xml"
-## @brief 几何默认基准尺寸（geometry.xml 缺失时的占位图尺寸）
+## @brief 映射表路径：已融入 color_band_roi.xml，复用同一文件
+MAPPING_PATH: Path = COLOR_BAND_ROI_PATH
+## @brief 默认基准尺寸（定位文件缺失时的占位图尺寸）
 DEFAULT_REFERENCE_WIDTH: int = 640
 DEFAULT_REFERENCE_HEIGHT: int = 480
 ## @brief config.ini 节标题行匹配
@@ -268,6 +268,15 @@ ADVANCED_HIDE_TEXT: str = "收起维护参数 ▾"
 ## @brief 镜头配置折叠按钮文案（默认折叠，点开才看到4K档位/焦点/变焦）
 LENS_SHOW_TEXT: str = "镜头配置（4K/焦点/变焦） ▸"
 LENS_HIDE_TEXT: str = "收起镜头配置 ▾"
+## @brief USB设备绑定面板折叠按钮文案
+BIND_SHOW_TEXT: str = "USB设备绑定（CAM1~CAM10） ▸"
+BIND_HIDE_TEXT: str = "收起设备绑定 ▾"
+## @brief 设备绑定可选的最大CAM路数
+BIND_MAX_CAMERAS: int = 10
+## @brief 绑定下拉里的"不绑定"占位项
+BIND_NONE_OPTION: str = "不绑定"
+## @brief 绑定面板滚动区高度（适配小屏幕，10路下拉在此区滚动，保存按钮常驻区外）
+BIND_SCROLL_HEIGHT: int = 280
 ## @brief 货位清单列名
 POSITION_COLUMNS: tuple[str, ...] = ("货位号", "工具编号", "是否已标定", "预制颜色")
 ## @brief 货位清单列宽
@@ -1250,6 +1259,9 @@ def buildColorBandRoiXml(
     referenceWidth: int,
     referenceHeight: int,
     calibrationFlags: dict[tuple[str, int], bool] | None = None,
+    ownership: dict[str, int] | None = None,
+    layerByCamera: dict[int, int] | None = None,
+    mappingByPosition: dict[str, dict[str, str]] | None = None,
 ) -> ET.Element:
     root = ET.Element(XML_COLOR_BAND_ROI_ROOT, {
         "version": XML_VERSION,
@@ -1259,16 +1271,32 @@ def buildColorBandRoiXml(
     grouped: dict[int, list[tuple[str, tuple[int, int, int, int]]]] = defaultdict(list)
     for (position, cameraIndex), roi in locations.items():
         grouped[cameraIndex].append((position, roi))
+    ## 骨架货位归属：已标定货位按locations的相机，其余按ownership保留
+    skeletonByCamera: dict[int, list[str]] = defaultdict(list)
+    known = {position for position, _camera in locations}
+    for position, cameraIndex in (ownership or {}).items():
+        if position not in known:
+            grouped[cameraIndex]
+            skeletonByCamera[cameraIndex].append(position)
     flags = calibrationFlags or {}
+    mappings = mappingByPosition or {}
     for cameraIndex in sorted(grouped):
-        cameraNode = ET.SubElement(root, XML_CAMERA_NODE, {
+        cameraAttr = {
             "workerId": str(cameraIndex),
             "cameraIndex": str(cameraIndex),
-        })
+        }
+        if cameraIndex in (layerByCamera or {}):
+            cameraAttr["layer"] = str(layerByCamera[cameraIndex])
+        cameraNode = ET.SubElement(root, XML_CAMERA_NODE, cameraAttr)
+        for position in sorted(skeletonByCamera[cameraIndex]):
+            ET.SubElement(cameraNode, XML_POSITION_NODE, {
+                "id": position, "isCalibration": "0", **mappings.get(position, {}),
+            })
         for position, roi in sorted(grouped[cameraIndex]):
             positionNode = ET.SubElement(cameraNode, XML_POSITION_NODE, {
                 "id": position,
                 "isCalibration": "1" if flags.get((position, cameraIndex), False) else "0",
+                **mappings.get(position, {}),
             })
             x1, y1, x2, y2 = roi
             ET.SubElement(positionNode, XML_ROI_NODE, {
@@ -1302,8 +1330,36 @@ def writeColorBandRoiLocations(
     referenceHeight: int,
     calibrationFlags: dict[tuple[str, int], bool] | None = None,
 ) -> None:
+    ## 以现有定位文件为基底：骨架货位归属、相机层号、货位映射(toolId/色号/组)
+    #  保存ROI时都必须原样保留，否则一次保存就抹掉216货位的归属与映射
+    ownership: dict[str, int] = {}
+    layerByCamera: dict[int, int] = {}
+    mappingByPosition: dict[str, dict[str, str]] = {}
+    try:
+        oldRoot = ET.parse(str(path)).getroot()
+        for camera in oldRoot.findall("camera"):
+            camIdx = parseFiniteInt(
+                camera.get("cameraIndex", ""), CAMERA_MIN, CAMERA_MIN, CAMERA_MAX,
+            )
+            layerText = camera.get("layer", "").strip()
+            if layerText.isdigit():
+                layerByCamera[camIdx] = int(layerText)
+            for position in camera.findall("position"):
+                pid = position.get("id", "").strip()
+                if pid:
+                    ownership[pid] = camIdx
+                    attrs = {
+                        key: position.get(key)
+                        for key in ("toolId", "colorCodes", "group")
+                        if position.get(key)
+                    }
+                    if attrs:
+                        mappingByPosition[pid] = attrs
+    except (OSError, ET.ParseError):
+        pass
     root = buildColorBandRoiXml(
         locations, referenceWidth, referenceHeight, calibrationFlags,
+        ownership, layerByCamera, mappingByPosition,
     )
     tempPath = path.with_suffix(path.suffix + ".tmp")
     try:
@@ -1313,36 +1369,6 @@ def writeColorBandRoiLocations(
     finally:
         if tempPath.exists():
             tempPath.unlink()
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-@dataclass
-
-
-@dataclass
 
 
 ## @brief e3 标定软件主窗口
@@ -1370,6 +1396,13 @@ class CalibrationApp(tk.Tk):
         self._cameraSettings: CameraSettings = readCameraSettings(configPath)
         self._cameraIndices: list[int] = self._cameraSettings.cameraIndices
         self._cameraBindingWarning: str = ""
+        ## 设备绑定面板：扫描到的在线USB摄像头 + CAM1~CAM10 每路绑定选择框
+        self._onlineDevices: list = []
+        self._bindDeviceVars: dict[int, tk.StringVar] = {}
+        self._bindDeviceCombos: dict[int, ttk.Combobox] = {}
+        self._bindStatusVar: tk.StringVar = tk.StringVar(value="尚未扫描在线摄像头")
+        self._bindVisible: bool = False
+        self._bindScrollCanvas: tk.Canvas | None = None
         identityConfig: dict[str, str] = self._readCameraIdentityConfig()
         self._cameraBindingSignature: str = self._cameraConfigSignature(identityConfig)
         self._cameraBindingsStrict: bool = False
@@ -1491,6 +1524,162 @@ class CalibrationApp(tk.Tk):
             self._lensFrame.pack_forget()
             self._lensButton.config(text=LENS_SHOW_TEXT)
 
+    ## @brief 展开/收起USB设备绑定面板
+    #  @return 无
+    def _toggleBindPanel(self) -> None:
+        self._bindVisible = not self._bindVisible
+        if self._bindVisible:
+            self._bindFrame.pack(fill=tk.X, pady=PADDING)
+            self._bindButton.config(text=BIND_HIDE_TEXT)
+        else:
+            self._bindFrame.pack_forget()
+            self._bindButton.config(text=BIND_SHOW_TEXT)
+
+    ## @brief 搭建USB设备绑定面板：扫描在线摄像头→逐路绑定CAM1~CAM10→写回平台配置
+    #  @param parent 父容器
+    #  @return 无
+    def _buildBindPanel(self, parent: ttk.Frame) -> None:
+        box = ttk.LabelFrame(parent, text="USB摄像头绑定", padding=PADDING)
+        box.pack(fill=tk.X)
+        ## 扫描与保存并排放在最顶部、文字简短：展开面板第一眼就看到两个按钮
+        btnRow = ttk.Frame(box)
+        btnRow.pack(fill=tk.X, pady=(NUMERIC_MIN, PADDING))
+        ttk.Button(
+            btnRow, text="扫描设备", command=self._onScanDevices,
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(NUMERIC_MIN, PADDING))
+        ttk.Button(
+            btnRow, text="保存绑定", command=self._onSaveBindings,
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(PADDING, NUMERIC_MIN))
+        ## 滚动区：状态说明 + CAM1~CAM10 下拉，高度受限、滚轮/滚动条可翻
+        scrollArea = ttk.Frame(box)
+        scrollArea.pack(fill=tk.X)
+        canvas = tk.Canvas(
+            scrollArea, height=BIND_SCROLL_HEIGHT, highlightthickness=0,
+        )
+        scrollbar = ttk.Scrollbar(
+            scrollArea, orient=tk.VERTICAL, command=canvas.yview,
+        )
+        canvas.configure(yscrollcommand=scrollbar.set)
+        canvas.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        inner = ttk.Frame(canvas)
+        innerId = canvas.create_window((0, 0), window=inner, anchor=tk.NW)
+        inner.bind(
+            "<Configure>",
+            lambda _event: canvas.configure(scrollregion=canvas.bbox("all")),
+        )
+        canvas.bind(
+            "<Configure>",
+            lambda event: canvas.itemconfigure(innerId, width=event.width),
+        )
+        ## 同时支持 Windows 滚轮与 Linux 按键4/5滚轮
+        canvas.bind(
+            "<MouseWheel>",
+            lambda event: canvas.yview_scroll(int(-1 * (event.delta / 120)), "units"),
+        )
+        canvas.bind("<Button-4>", lambda _event: canvas.yview_scroll(-3, "units"))
+        canvas.bind("<Button-5>", lambda _event: canvas.yview_scroll(3, "units"))
+        self._bindScrollCanvas = canvas
+        ttk.Label(
+            inner, textvariable=self._bindStatusVar, wraplength=300,
+            anchor=tk.W, foreground=SUMMARY_COLOR, justify=tk.LEFT,
+        ).pack(fill=tk.X, pady=(NUMERIC_MIN, PADDING))
+        for camIndex in range(CAMERA_MIN, BIND_MAX_CAMERAS + CAMERA_MIN):
+            row = ttk.Frame(inner)
+            row.pack(fill=tk.X, pady=1)
+            ttk.Label(row, text=f"CAM{camIndex}：", width=8).pack(side=tk.LEFT)
+            var = tk.StringVar(value=BIND_NONE_OPTION)
+            combo = ttk.Combobox(
+                row, textvariable=var, values=[BIND_NONE_OPTION],
+                state="readonly", width=22,
+            )
+            combo.pack(side=tk.LEFT, fill=tk.X, expand=True)
+            self._bindDeviceVars[camIndex] = var
+            self._bindDeviceCombos[camIndex] = combo
+        ttk.Label(
+            inner,
+            text="逐个插上摄像头后点扫描，把设备分给 CAM1~CAM10 再保存；"
+                 "绑定写入平台配置，生产与本页面共用。",
+            wraplength=300, anchor=tk.W, foreground="#555555", justify=tk.LEFT,
+        ).pack(fill=tk.X, pady=(PADDING, NUMERIC_MIN))
+
+    ## @brief 扫描在线USB摄像头，刷新每路CAM的下拉选项并回填当前已绑定设备
+    #  @return 无
+    def _onScanDevices(self) -> None:
+        devices = listUsbVideoDevices()
+        self._onlineDevices = devices
+        options = [BIND_NONE_OPTION] + [
+            f"{d.devicePath}（{d.usbPort}）" for d in devices
+        ]
+        optionByPath = {
+            f"{d.devicePath}（{d.usbPort}）": d.devicePath for d in devices
+        }
+        identityConfig = self._readCameraIdentityConfig()
+        for camIndex, combo in self._bindDeviceCombos.items():
+            combo["values"] = options
+            bound = identityConfig.get(f"{CAMERA_IDENTITY_KEY_PREFIX}{camIndex}", "")
+            matched = next(
+                (opt for opt, path in optionByPath.items() if path == bound),
+                BIND_NONE_OPTION,
+            )
+            self._bindDeviceVars[camIndex].set(matched)
+        if not devices:
+            self._bindStatusVar.set(
+                "未检测到USB摄像头（仅Linux有效；请确认摄像头已插好）"
+            )
+        else:
+            detail = "; ".join(f"{d.devicePath}@{d.usbPort}" for d in devices)
+            self._bindStatusVar.set(f"检测到 {len(devices)} 个USB摄像头：{detail}")
+        ## 状态文案换行后刷新滚动区范围，保证底部下拉也能滚到
+        canvas = getattr(self, "_bindScrollCanvas", None)
+        if canvas is not None:
+            canvas.configure(scrollregion=canvas.bbox("all"))
+
+    ## @brief 保存CAM1~CAM10绑定到平台配置，并刷新相机下拉与绑定状态
+    #  @return 无
+    def _onSaveBindings(self) -> None:
+        optionByPath = {
+            f"{d.devicePath}（{d.usbPort}）": d.devicePath for d in self._onlineDevices
+        }
+        updates: dict[str, str] = {}
+        boundCameras: list[int] = []
+        for camIndex, var in self._bindDeviceVars.items():
+            selected = var.get().strip()
+            path = optionByPath.get(selected, "")
+            if path:
+                boundCameras.append(camIndex)
+                updates[f"{USB_SECTION}.{CAMERA_IDENTITY_KEY_PREFIX}{camIndex}"] = path
+            elif selected == BIND_NONE_OPTION:
+                updates[f"{USB_SECTION}.{CAMERA_IDENTITY_KEY_PREFIX}{camIndex}"] = ""
+        if not updates:
+            self._bindStatusVar.set("请先扫描并选择要绑定的摄像头")
+            return
+        ## 绑定写入平台覆盖文件(生产按平台叠加读取)，公共config.ini不动
+        target = resolvePlatformOverridePath(self._configPath)
+        if target is None:
+            target = self._configPath
+        try:
+            writeConfigValues(target, updates)
+        except (OSError, EdgeError) as error:
+            self._bindStatusVar.set(f"保存绑定失败：{error}")
+            return
+        if boundCameras:
+            self._cameraIndices = sorted(boundCameras)
+            self._cameraCombo["values"] = [str(i) for i in self._cameraIndices]
+            if self._cameraCombo.get() not in [str(i) for i in self._cameraIndices]:
+                self._cameraCombo.current(DEFAULT_CAMERA_SELECTION_INDEX)
+        ## 绑定已变更，下一路打开相机时重新解析设备绑定
+        self._cameraBindingsStrict = False
+        self._cameraBindingTextVar.set(
+            self._formatCameraBindingText(
+                self._readCameraIdentityConfig(),
+                self._cameraIndices[0] if self._cameraIndices else CAMERA_MIN,
+            )
+        )
+        self._bindStatusVar.set(
+            f"已保存 {len(boundCameras)} 路绑定到 {target.name}，相机下拉已更新"
+        )
+        self._setStatus(f"已保存摄像头绑定到 {target.name}：{self._cameraIndices}")
 
     ## @brief 刷新顶部摘要：清单路径 + 已标定/骨架/清单数 + 色号来源说明
     #  @details 色号由 mapping.xml 自动带入，无需逐位比对
@@ -1531,6 +1720,14 @@ class CalibrationApp(tk.Tk):
         self._lensButton.pack(fill=tk.X)
         self._lensFrame = ttk.Frame(rightFrame)
         self._buildLensPanel(self._lensFrame)
+        ## USB设备绑定(CAM1~CAM10)默认折叠，维护人员逐个插摄像头时展开使用
+        self._bindButton = ttk.Button(
+            rightFrame, text=BIND_SHOW_TEXT, command=self._toggleBindPanel,
+        )
+        self._bindButton.pack(fill=tk.X, pady=(PADDING, NUMERIC_MIN))
+        self._bindFrame = ttk.Frame(rightFrame)
+        self._buildBindPanel(self._bindFrame)
+        self._bindFrame.pack_forget()
         self._buildControlPanel(rightFrame)
         self._buildRoiBandPanel(rightFrame)
         ttk.Label(
@@ -1706,11 +1903,11 @@ class CalibrationApp(tk.Tk):
         self._positionTree.bind("<<TreeviewSelect>>", self._onPositionSelected)
         self._positionTree.bind("<Button-3>", self._onPositionRightClick)
 
-    ## @brief 读取 geometry.xml 中每个货位的摄像头归属
+    ## @brief 读取 color_band_roi.xml 中每个货位的摄像头归属（含骨架货位）
     #  @return 货位号→相机路号字典；文件缺失或非法返回空字典
     def _geometryCameraByPosition(self) -> dict[str, int]:
         try:
-            root: ET.Element = ET.parse(str(GEOMETRY_PATH)).getroot()
+            root: ET.Element = ET.parse(str(COLOR_BAND_ROI_PATH)).getroot()
         except (OSError, ET.ParseError):
             return {}
         result: dict[str, int] = {}
@@ -1863,14 +2060,14 @@ class CalibrationApp(tk.Tk):
         finally:
             menu.grab_release()
 
-    ## @brief 把货位移动到目标相机：在 geometry.xml 中迁移<position>节点
+    ## @brief 把货位移动到目标相机：在 color_band_roi.xml 中迁移<position>节点
     #  @param position 货位号
     #  @param cameraIndex 目标相机路号
     def _movePositionToCamera(self, position: str, cameraIndex: int) -> None:
         try:
-            root: ET.Element = ET.parse(str(GEOMETRY_PATH)).getroot()
+            root: ET.Element = ET.parse(str(COLOR_BAND_ROI_PATH)).getroot()
         except (OSError, ET.ParseError) as error:
-            self._setStatus(f"读取geometry失败：{error}")
+            self._setStatus(f"读取定位表失败：{error}")
             return
         cameras = root.findall("camera")
         sourceCamera: ET.Element | None = None
@@ -1887,10 +2084,10 @@ class CalibrationApp(tk.Tk):
                     sourceCamera = camera
                     positionElement = child
         if sourceCamera is None or positionElement is None:
-            self._setStatus(f"geometry中未找到货位 {position}，不能移动")
+            self._setStatus(f"定位表中未找到货位 {position}，不能移动")
             return
         if targetCamera is None:
-            self._setStatus(f"geometry中未找到 CAM{cameraIndex}，不能移动")
+            self._setStatus(f"定位表中未找到 CAM{cameraIndex}，不能移动")
             return
         if sourceCamera is targetCamera:
             self._setStatus(f"货位 {position} 已在 CAM{cameraIndex}")
@@ -1898,13 +2095,13 @@ class CalibrationApp(tk.Tk):
         sourceCamera.remove(positionElement)
         targetCamera.append(positionElement)
         try:
-            GEOMETRY_PATH.parent.mkdir(parents=True, exist_ok=True)
+            COLOR_BAND_ROI_PATH.parent.mkdir(parents=True, exist_ok=True)
             ET.indent(root, space=XML_INDENT)
             ET.ElementTree(root).write(
-                str(GEOMETRY_PATH), encoding=XML_ENCODING, xml_declaration=True,
+                str(COLOR_BAND_ROI_PATH), encoding=XML_ENCODING, xml_declaration=True,
             )
         except OSError as error:
-            self._setStatus(f"保存geometry失败：{error}")
+            self._setStatus(f"保存定位表失败：{error}")
             return
         for entry in self._positionEntries:
             if entry.position == position:

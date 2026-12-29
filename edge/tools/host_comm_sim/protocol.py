@@ -31,9 +31,9 @@ CAMERA_STATUS_VALUES: frozenset[str] = frozenset({CAMERA_STATUS_OK, CAMERA_STATU
 ALERT_TYPES: frozenset[str] = frozenset(
     {"none", "misplaced", "unknown", "missing", "low_confidence"},
 )
-## @brief 识别清单条目必须且只允许的字段集合
-ACK_ITEM_FIELDS: frozenset[str] = frozenset(
-    {"position", "tool_id", "confidence", "alert_type", "detected_tool_id"},
+## @brief 识别清单条目字段顺序（协议口径的唯一事实源，界面展示与校验共用）
+ACK_ITEM_FIELDS: tuple[str, ...] = (
+    "position", "tool_id", "confidence", "alert_type", "detected_tool_id",
 )
 
 ## @brief 紧凑 JSON 分隔符，与上位机 QJsonDocument::Compact 同形
@@ -70,49 +70,26 @@ def decodeFrame(raw: bytes) -> dict[str, object]:
 ## @brief 构造下行识别请求帧
 #  @param requestId 请求编号
 #  @param timestampMs 毫秒时间戳，缺省取当前单调时钟
-#  @return 请求帧字典，恰含 type/request_id/timestamp 三键
+#  @param layer 层号：0=全柜查询(缺省)，1~5=只查指定层
+#  @return 请求帧字典；layer=0 时仍带上该键，与上位机口径一致
 def buildRecognizeReq(
     requestId: str,
     timestampMs: int | None = None,
+    layer: int = 0,
 ) -> dict[str, object]:
     return {
         "type": FRAME_TYPE_RECOGNIZE_REQ,
         "request_id": requestId,
         "timestamp": int(monotonic() * 1000) if timestampMs is None else timestampMs,
+        "layer": layer,
     }
 
-
-## @brief 按上位机口径校验识别应答帧
-#  @param frame 待校验帧
-#  @return 错误列表，空列表表示合法
-def validateAck(frame: dict[str, object]) -> list[str]:
-    errors: list[str] = []
-    if frame.get("type") != FRAME_TYPE_RECOGNIZE_ACK:
-        errors.append(f"帧类型不是 recognize_ack: {frame.get('type')}")
-    requestId = frame.get("request_id")
-    if not isinstance(requestId, str) or not requestId:
-        errors.append("request_id 缺失或不是非空字符串")
-    items = frame.get("items")
-    if not isinstance(items, list):
-        errors.append("items 缺失或不是数组")
-        return errors
-    if not items:
-        errors.append("items 为空，上位机判清单覆盖不全")
-    positions: set[str] = set()
-    for item in items:
-        errors.extend(_validateAckItem(item, positions))
-    return errors
-
-
-## @brief 校验单条识别清单条目
-#  @param item 待校验条目
-#  @param positions 已出现货位集合，用于查重
-#  @return 错误列表
+## @brief 校验单条识别清单条目：字段恰好五键、货位不重复、置信度合法
 def _validateAckItem(item: object, positions: set[str]) -> list[str]:
     errors: list[str] = []
     if not isinstance(item, dict):
         return ["items 元素不是对象"]
-    if set(item.keys()) != ACK_ITEM_FIELDS:
+    if set(item.keys()) != set(ACK_ITEM_FIELDS):
         errors.append(f"items 字段不是恰好 {len(ACK_ITEM_FIELDS)} 个: {sorted(item.keys())}")
     position = item.get("position")
     if not isinstance(position, str) or not position:
@@ -136,37 +113,3 @@ def _validateAckItem(item: object, positions: set[str]) -> list[str]:
         errors.append(f"alert_type 非法: {item.get('alert_type')}")
     return errors
 
-
-## @brief 按上位机口径校验周期帧
-#  @param frame 待校验帧
-#  @return 错误列表，空列表表示合法
-def validatePeriodic(frame: dict[str, object]) -> list[str]:
-    errors: list[str] = []
-    if frame.get("type") != FRAME_TYPE_PERIODIC:
-        errors.append(f"帧类型不是 periodic: {frame.get('type')}")
-    uptime = frame.get("uptime_sec")
-    if isinstance(uptime, bool) or not isinstance(uptime, int) or uptime < 0:
-        errors.append(f"uptime_sec 非法: {uptime}")
-    version = frame.get("software_version")
-    if not isinstance(version, str) or not version:
-        errors.append("software_version 缺失或不是非空字符串")
-    status = frame.get("camera_status")
-    if not isinstance(status, list):
-        errors.append("camera_status 缺失或不是数组")
-        return errors
-    seen: list[str] = []
-    for entry in status:
-        if not isinstance(entry, dict):
-            errors.append("camera_status 元素不是对象")
-            continue
-        cameraId = entry.get("camera_id")
-        if not isinstance(cameraId, str):
-            errors.append("camera_id 不是字符串")
-            continue
-        seen.append(cameraId)
-        if entry.get("status") not in CAMERA_STATUS_VALUES:
-            errors.append(f"摄像头状态非法: {cameraId} {entry.get('status')}")
-    for expected in CAMERA_IDS:
-        if expected not in seen:
-            errors.append(f"camera_status 缺少 {expected}")
-    return errors

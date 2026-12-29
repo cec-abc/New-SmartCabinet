@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 import re
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from edge.exceptions import EdgeError, ErrorCode
@@ -57,79 +57,11 @@ class MappingItem:
     group: str = ""
 
 
-## @brief 映射表：冻结映射项集合，支持按货位号查映射
+## @brief 映射表：冻结映射项集合；查找由 color_band_engine 的 _buildMappingIndex 承担
 @dataclass(frozen=True)
 class MappingTable:
     ## @brief 映射项列表
     items: tuple[MappingItem, ...]
-    ## @brief 货位号索引；冻结对象初始化后由 __post_init__ 建立
-    _byPosition: dict[str, MappingItem] = field(
-        init=False, repr=False, compare=False, default_factory=dict,
-    )
-    ## @brief 五位色号索引；冻结对象初始化后由 __post_init__ 建立
-    _byColorCodes: dict[tuple[int, ...], MappingItem] = field(
-        init=False, repr=False, compare=False, default_factory=dict,
-    )
-    ## @brief 可互换工具组索引；空组不进入该索引
-    _byGroup: dict[str, tuple[MappingItem, ...]] = field(
-        init=False, repr=False, compare=False, default_factory=dict,
-    )
-    ## @brief 工具号索引；用于判断识别出的工具属于哪个互换组
-    _byToolId: dict[str, MappingItem] = field(
-        init=False, repr=False, compare=False, default_factory=dict,
-    )
-
-    ## @brief 建立只读查找索引，避免120货位逐帧线性扫描
-    #  @return 无
-    def __post_init__(self) -> None:
-        positionIndex: dict[str, MappingItem] = {}
-        colorIndex: dict[tuple[int, ...], MappingItem] = {}
-        groupIndex: dict[str, list[MappingItem]] = {}
-        toolIndex: dict[str, MappingItem] = {}
-        for item in self.items:
-            positionIndex[item.position] = item
-            ## 与旧线性查找一致：重复色码时保留首次命中项
-            colorIndex.setdefault(item.colorCodes, item)
-            toolIndex[item.toolId] = item
-            if item.group:
-                groupIndex.setdefault(item.group, []).append(item)
-        object.__setattr__(self, "_byPosition", positionIndex)
-        object.__setattr__(self, "_byColorCodes", colorIndex)
-        object.__setattr__(
-            self, "_byGroup",
-            {group: tuple(items) for group, items in groupIndex.items()},
-        )
-        object.__setattr__(self, "_byToolId", toolIndex)
-
-    ## @brief 按货位号查映射项
-    #  @param position 货位号
-    #  @return 命中的映射项，未命中为 None
-    def byPosition(self, position: str) -> MappingItem | None:
-        return self._byPosition.get(position)
-
-    ## @brief 按五位色环码反查映射项，用于错放时填写实际工具号
-    #  @param colorCodes 实际读出的五位色号，长度须为 5
-    #  @return 唯一命中的映射项；无命中或长度非法返回 None
-    def byColorCodes(self, colorCodes: tuple[int, ...]) -> MappingItem | None:
-        if len(colorCodes) != 5:
-            return None
-        return self._byColorCodes.get(colorCodes)
-
-    ## @brief 按互换组查该组所有映射项
-    #  @param group 互换组名
-    #  @return 组内映射项；无此组返回空元组
-    def byGroup(self, group: str) -> tuple[MappingItem, ...]:
-        if not group:
-            return ()
-        return self._byGroup.get(group, ())
-
-    ## @brief 按工具号查映射项
-    #  @param toolId 工具编号
-    #  @return 命中的映射项，未命中为 None
-    def byToolId(self, toolId: str) -> MappingItem | None:
-        if not toolId:
-            return None
-        return self._byToolId.get(toolId)
 
 
 ## @brief 从 XML 属性读取单个色号；先判有限（D-19）再确认整数与 0~5 范围
@@ -167,11 +99,17 @@ class MappingLoader:
     def load(self, xmlPath: str) -> MappingTable:
         root = self.readRoot(xmlPath)
         version = self.requireAttr(root, "version", xmlPath)
-        if version != SUPPORTED_VERSION:
+        if version not in (SUPPORTED_VERSION, "1.0"):
             raise EdgeError(ErrorCode.CONFIG, f"映射表版本不支持: {version}")
         items: list[MappingItem] = []
         positions: set[str] = set()
-        for itemElement in root.findall("item"):
+        ## 映射已融入 color_band_roi.xml：每个 <position id=... toolId=... colorCodes=...>
+        #  即一条映射项；保留旧版 <item> 遍历以兼容历史文件
+        nodes = root.findall(".//position") or root.findall("item")
+        for itemElement in nodes:
+            ## 骨架货位无 toolId 时跳过，只装载有映射的货位
+            if not itemElement.get("toolId", "").strip():
+                continue
             item = self.buildItem(itemElement)
             if item.position in positions:
                 raise EdgeError(
@@ -225,7 +163,10 @@ class MappingLoader:
     #  @return 冻结映射项
     #  @raises EdgeError 映射项内容非法时抛出，code=CONFIG
     def buildItem(self, element: ET.Element) -> MappingItem:
-        position = self.requireAttr(element, "position", "item")
+        ## 融合定位表用 id 属性，旧映射表用 position 属性
+        position = self.requireAttr(
+            element, "id" if element.get("id") else "position", "item",
+        )
         if not POSITION_PATTERN.fullmatch(position):
             raise EdgeError(ErrorCode.CONFIG, f"映射表货位号格式非法: {position}")
         toolId = self.requireAttr(element, "toolId", position)

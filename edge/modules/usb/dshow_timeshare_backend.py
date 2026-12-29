@@ -187,6 +187,7 @@ def getSession(width: int, height: int, indexes: list[int]) -> _TimeshareSession
         return _SESSION
 
 
+## @brief Windows分时虚拟句柄：常驻graph串行Run/Stop取帧（Linux版镜像）
 class DshowTimeshareCapture:
     ## @brief 注入到 CameraDevice._capture 的虚拟采集句柄；read() 走分时串行取帧
     #  @note 不实现 set()：对焦/变焦在 CameraDevice._setCameraControlProperty 中识别

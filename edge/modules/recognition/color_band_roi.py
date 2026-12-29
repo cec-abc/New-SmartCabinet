@@ -95,6 +95,12 @@ DEFAULT_SPECULAR_S_MAX: int = 20
 ##   语义为"优先剔除、兜底保留"：列内还有未削顶像素时削顶像素不参与中位数，
 ##   整列全是削顶像素(整环过曝)时回退包含，保证过曝色环仍可识别
 DEFAULT_CLIP_V: int = 250
+## @brief 高光软阈值：V超过它进入线性惩罚区（标量/向量化两版共用，勿各自硬编码）
+CLIP_V_SOFT: int = 205
+## @brief 高光重罚下限置信：削顶像素列的置信不低于此值也不高于此值
+CLIP_V_FLOOR: float = 0.35
+## @brief 高光线性惩罚斜率：V从255降到软阈值时的置信恢复速率
+CLIP_V_SLOPE: float = 50.0
 ## @brief 红色H绕回下界
 RED_WRAP_H_MIN: int = 165
 
@@ -250,6 +256,7 @@ class ColorBandRoiResult:
     config: ColorBandRoiConfig = field(default_factory=ColorBandRoiConfig)
 
 
+## @brief 取色卡条目的有效H区间；未配置或缺属性返回None（跳过该色）
 def _entryHRange(entry: Any) -> tuple[int, int] | None:
     hMin = getattr(entry, 'hMin', None)
     hMax = getattr(entry, 'hMax', None)
@@ -276,6 +283,7 @@ def classifyHue(hue: int, entries: Mapping[int, Any]) -> int | None:
     return None
 
 
+## @brief 取已排序序列的指定分位值；空序列返回0
 def _percentile(values: Sequence[int], fraction: float) -> int:
     ordered = sorted(values)
     if not ordered:
@@ -284,6 +292,7 @@ def _percentile(values: Sequence[int], fraction: float) -> int:
     return int(ordered[index])
 
 
+## @brief 样本组的H/S/V各自取中位数，抗单点噪色
 def _medianHsv(values: Sequence[ColorSample]) -> tuple[int, int, int]:
     return (
         int(round(median([int(item.hue) for item in values]))),
@@ -292,20 +301,25 @@ def _medianHsv(values: Sequence[ColorSample]) -> tuple[int, int, int]:
     )
 
 
+## @brief 单列置信度 = 覆盖率 × min(饱和度得分, 曝光得分)；
+## @brief #        饱和度得分随 lowS 线性上升；曝光得分对削顶/高亮像素重罚
+## @brief #        （削顶见 CLIP_V_FLOOR/CLIP_V_SOFT），防止高光把置信度抬高
 def _pixelConfidence(saturation: int, value: int,
                      validCount: int, totalCount: int,
                      cfg: ColorBandRoiConfig) -> float:
     coverage = min(1.0, validCount / totalCount) if totalCount > 0 else 0.0
     sScore = max(0.0, min(1.0, (saturation - cfg.lowS) / 35.0))
-    if value > 250:
-        vScore = 0.35
-    elif value > 205:
-        vScore = max(0.35, (255 - value) / 50.0)
+    if value > cfg.clipV:
+        vScore = CLIP_V_FLOOR
+    elif value > CLIP_V_SOFT:
+        vScore = max(CLIP_V_FLOOR, (255 - value) / CLIP_V_SLOPE)
     else:
         vScore = 1.0
     return round(max(0.0, min(1.0, (0.25 + 0.75 * min(sScore, vScore)) * coverage)), 3)
 
 
+## @brief 沿长边生成步长为窗口一半的重叠扫描窗口；
+## @brief #        ROI窄于窗口时整体作为一个窗口（保证小ROI也能采到样）
 def _collectScanWindows(crossStart: int, crossEnd: int,
                         scanWindow: int) -> list[tuple[int, int]]:
     span = crossEnd - crossStart + 1
@@ -328,6 +342,9 @@ def _quickMedianInt(values: list[int]) -> int:
     return int(round((ordered[middle - 1] + ordered[middle]) / 2))
 
 
+## @brief 标量版单列采样（numpy缺失时的回退路径）：
+## @brief #        在每个扫描窗内过滤低饱和/低亮度/镜面高光像素，取最优窗口的中位色；
+## @brief #        削顶像素优先剔除、整列全削顶时兜底包含（见DEFAULT_CLIP_V语义）
 def _sampleAt(hsvFrame: Any, position: int,
               scanWindows: Sequence[tuple[int, int]], horizontal: bool,
               cfg: ColorBandRoiConfig) -> ColorSample:
@@ -394,6 +411,9 @@ def _quickMedianVec(sortedArr: Any, count: Any, nCols: int) -> Any:
     return np.round((lower + upper) / 2.0).astype(np.int32)
 
 
+## @brief numpy向量化批量采样（生产主路径，整帧一次算完所有列）：
+## @brief #        对全部扫描窗逐窗向量化过滤+中位数，输出与_sampleAt逐列等价；
+## @brief #        判据改动必须两版同步（或确认标量版已无调用方后删除）
 def _sampleAtBatch(
     hsvFrame: Any,
     axisStart: int, axisEnd: int,
@@ -449,8 +469,9 @@ def _sampleAtBatch(
         coverage = np.minimum(1.0, count / winSize)
         sScore = np.clip((medS - cfg.lowS) / 35.0, 0.0, 1.0)
         vScore = np.where(
-            medV > 250, 0.35,
-            np.where(medV > 205, np.maximum(0.35, (255 - medV) / 50.0), 1.0),
+            medV > cfg.clipV, CLIP_V_FLOOR,
+            np.where(medV > CLIP_V_SOFT,
+                     np.maximum(CLIP_V_FLOOR, (255 - medV) / CLIP_V_SLOPE), 1.0),
         )
         conf = np.clip((0.25 + 0.75 * np.minimum(sScore, vScore)) * coverage, 0.0, 1.0)
         better = (count > 0) & (score > bestScore)
@@ -473,14 +494,17 @@ def _sampleAtBatch(
     return samples
 
 
+## @brief 取样本色号；兼容ColorSample对象与元组两种形态
 def _sampleCode(sample: ColorSample | Any) -> int | None:
     return sample.code if hasattr(sample, 'code') else sample[0]
 
 
+## @brief 取样本在长边上的位置；兼容ColorSample对象与元组两种形态
 def _samplePosition(sample: ColorSample | Any) -> int:
     return sample.position if hasattr(sample, 'position') else sample[4]
 
 
+## @brief 按位置相邻且色号相同把样本聚组，返回(起点,终点,组内样本)
 def _sampleGroupsWithIndex(
     samples: Sequence[ColorSample], step: int,
 ) -> list[tuple[int, int, list[ColorSample]]]:
@@ -497,10 +521,13 @@ def _sampleGroupsWithIndex(
     return groups
 
 
+## @brief 只取分组结果的样本列表（_sampleGroupsWithIndex的简化视图）
 def _sampleGroups(samples: Sequence[ColorSample], step: int) -> list[list[ColorSample]]:
     return [group for _, _, group in _sampleGroupsWithIndex(samples, step)]
 
 
+## @brief 收集灰色隔断段（code为None的组）：
+## @brief #        灰隔是五色窗口切分的依据，见模块导览第4步
 def _collectSeparatorRuns(samples: Sequence[ColorSample],
                           step: int) -> list[ColorBandRun]:
     separators: list[ColorBandRun] = []
@@ -516,6 +543,7 @@ def _collectSeparatorRuns(samples: Sequence[ColorSample],
     return separators
 
 
+## @brief 把同色号且达到最小长度的样本组固化为色段(ColorBandRun)
 def _mergeRuns(samples: Sequence[ColorSample], step: int,
                minRunLen: int) -> list[ColorBandRun]:
     runs: list[ColorBandRun] = []
@@ -531,6 +559,7 @@ def _mergeRuns(samples: Sequence[ColorSample], step: int,
     return runs
 
 
+## @brief 相对灰判定的numpy向量化版（判据与标量版逐样本一致）
 def _markRelativeGrayVec(samples: Sequence[ColorSample],
                          cfg: ColorBandRoiConfig) -> list[ColorSample]:
     """向量化相对灰判定，判据与 _markRelativeGraySamples 逐样本完全一致。"""
@@ -575,6 +604,8 @@ def _markRelativeGrayVec(samples: Sequence[ColorSample],
     return [item.withCode(None) if gray[index] else item for index, item in enumerate(samples)]
 
 
+## @brief 相对灰判定入口：有numpy走向量化版，缺失时逐样本回退；
+## @brief #        判据=局部窗口内饱和度显著低于邻域且低于绝对下限 → 判为灰隔
 def _markRelativeGraySamples(samples: Sequence[ColorSample],
                              cfg: ColorBandRoiConfig) -> list[ColorSample]:
     if np is not None and samples:
@@ -620,6 +651,7 @@ def _markRelativeGraySamples(samples: Sequence[ColorSample],
     return marked
 
 
+## @brief 把夹在两段同色之间的短灰噪并回本体，避免色段被噪声切碎
 def _mergeShortGrayNoise(samples: Sequence[ColorSample],
                          step: int, cfg: ColorBandRoiConfig) -> list[ColorSample]:
     merged = list(samples)
@@ -639,6 +671,7 @@ def _mergeShortGrayNoise(samples: Sequence[ColorSample],
     return merged
 
 
+## @brief 按最小色段长度滤除孤立噪色组，降低误窗口率
 def _filterNoisySamples(samples: Sequence[ColorSample], step: int,
                         minColorLen: int,
                         cfg: ColorBandRoiConfig | None = None) -> list[ColorSample]:
@@ -662,6 +695,7 @@ def _filterNoisySamples(samples: Sequence[ColorSample], step: int,
     return merged
 
 
+## @brief 把色段还原为原图矩形；横向ROI时用位置作x轴、纵向时作y轴
 def _rectAt(run: ColorBandRun, position: int) -> tuple[int, int, int, int]:
     x1, y1, x2, y2 = run.rect
     if x1 == x2:
@@ -669,6 +703,8 @@ def _rectAt(run: ColorBandRun, position: int) -> tuple[int, int, int, int]:
     return x1, position, x2, position
 
 
+## @brief 区分本体色与色环色：按段宽中位数动态定色环宽度上限，
+## @brief #        宽段=本体（不参与五色码），窄段=色环（参与编码）
 def _markBodyRuns(runs: Sequence[ColorBandRun], axisLength: int,
                   cfg: ColorBandRoiConfig) -> tuple[
                       list[ColorBandRun], list[ColorBandRun]]:
@@ -720,6 +756,7 @@ def _markBodyRuns(runs: Sequence[ColorBandRun], axisLength: int,
     return valid, body
 
 
+## @brief 预计算mapping索引：精确五色直接字典查找，含255通配的预设有效位
 def _buildMappingIndex(items: Sequence[Any]) -> tuple[
     dict[tuple[int, ...], list[ColorBandCandidate]],
     list[tuple[tuple[int, ...], tuple[int, ...], ColorBandCandidate]],
@@ -747,6 +784,7 @@ def _buildMappingIndex(items: Sequence[Any]) -> tuple[
     return exact, wildcards
 
 
+## @brief 用预建索引做色码匹配：正反序各查一次，返回候选窗口序列
 def _matchCodesWithIndex(
     codes: tuple[int, ...],
     index: tuple[dict[tuple[int, ...], list[ColorBandCandidate]],
@@ -762,6 +800,7 @@ def _matchCodesWithIndex(
                  for candidate in matched)
 
 
+## @brief 把色段按灰隔切段组合成候选窗口并与mapping比对，产出候选
 def _buildWindows(runs: Sequence[ColorBandRun], items: Sequence[Any],
                   cfg: ColorBandRoiConfig,
                   separators: Sequence[ColorBandRun],

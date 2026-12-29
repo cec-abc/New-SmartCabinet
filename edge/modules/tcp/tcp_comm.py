@@ -47,11 +47,13 @@ MAX_REQUEST_ID_CHARS: int = 128
 #  @note 该帧必须带 request_id 才能配对应答；key 拼错会让它变成"缺字段"，
 #        若不在解码层拦截，控制层只能笼统丢弃，坏帧统计也覆盖不到
 INBOUND_RECOGNIZE_REQ_TYPE: str = "recognize_req"
-## @brief 识别请求帧允许的键集合；协议规定恰为 type/request_id/timestamp 三字段
-#  @note 任何拼错或多余的键都按坏帧拒绝，并列出非法键名便于现场定位
+## @brief 识别请求帧允许的键集合；type/request_id/timestamp 必带，layer 可选
+#  @note layer 为层号：0=全柜查询（缺省），1~5=只查指定层；任何拼错或多余键按坏帧拒绝
 RECOGNIZE_REQ_ALLOWED_KEYS: frozenset[str] = frozenset(
-    {"type", "request_id", "timestamp"},
+    {"type", "request_id", "timestamp", "layer"},
 )
+## @brief 层号合法范围上界（0=全柜，1~5=指定层）
+MAX_LAYER: int = 5
 ## @brief 日志模块名
 MODULE_NAME: str = "TcpComm"
 ## @brief 接收方向日志的模块名
@@ -60,7 +62,7 @@ RX_MODULE_NAME: str = "TcpRx"
 TX_MODULE_NAME: str = "TcpTx"
 ## @brief 外部交互日志整帧落盘的帧体字节上限，超过只记折叠摘要
 ## @note 100 货位应答约 8KB，周期帧每 3 秒一条，逐帧全量会很快把日志撑大
-IO_LOG_FULL_FRAME_BYTES: int = 4096
+IO_LOG_FULL_FRAME_BYTES: int = 1024
 ## @brief 折叠摘要里保留的清单前几条
 IO_LOG_ITEM_PREVIEW_COUNT: int = 3
 ## @brief 折叠摘要的提示文案
@@ -329,6 +331,16 @@ class TcpComm:
                 raise EdgeError(
                     ErrorCode.FRAME_PARSE,
                     f"识别请求时间戳必须为数值，实际为 {type(timestamp).__name__}",
+                )
+            ## layer 可选：缺省按 0(全柜)；存在则必须是 0~MAX_LAYER 的整数(排除bool)
+            layer = parsed.get("layer")
+            if layer is not None and (
+                isinstance(layer, bool) or not isinstance(layer, int)
+                or not 0 <= layer <= MAX_LAYER
+            ):
+                raise EdgeError(
+                    ErrorCode.FRAME_PARSE,
+                    f"识别请求层号 layer 必须为 0~{MAX_LAYER} 的整数，实际为 {layer!r}",
                 )
         if requestId is not None:
             if not isinstance(requestId, str):

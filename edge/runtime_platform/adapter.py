@@ -7,7 +7,6 @@ from __future__ import annotations
 import os
 import signal
 import sys
-import time
 from typing import BinaryIO
 
 from edge.exceptions import EdgeError, ErrorCode
@@ -16,12 +15,6 @@ from edge.interfaces.i_platform import IPlatformAdapter, SignalMapping
 
 ## @brief Windows 平台实现，文件锁使用 msvcrt.locking
 class WindowsAdapter(IPlatformAdapter):
-    ## @brief 按平台规则拼接路径
-    #  @param parts 路径片段
-    #  @return 拼接后的路径
-    def joinPath(self, *parts: str) -> str:
-        return os.path.join(*parts)
-
     ## @brief 返回 Windows 换行符
     #  @return CRLF
     def newline(self) -> str:
@@ -33,11 +26,6 @@ class WindowsAdapter(IPlatformAdapter):
         ## Windows 无 SIGTERM 语义，用 SIGBREAK 承接「停止」事件
         terminateSignal = getattr(signal, "SIGBREAK", signal.SIGINT)
         return {"interrupt": int(signal.SIGINT), "terminate": int(terminateSignal)}
-
-    ## @brief 返回高精度单调时钟
-    #  @return 单调时钟秒值
-    def monotonicClock(self) -> float:
-        return time.monotonic()
 
     ## @brief 非阻塞锁定文件，句柄由调用方持有，关闭即释放锁
     #  @param filePath 锁文件路径
@@ -65,12 +53,6 @@ class WindowsAdapter(IPlatformAdapter):
 
 ## @brief Linux（麒麟 / RK3588）平台实现，文件锁用 fcntl.flock，其余能力已可用
 class LinuxAdapter(IPlatformAdapter):
-    ## @brief 按平台规则拼接路径
-    #  @param parts 路径片段
-    #  @return 拼接后的路径
-    def joinPath(self, *parts: str) -> str:
-        return os.path.join(*parts)
-
     ## @brief 返回 Linux 换行符
     #  @return LF
     def newline(self) -> str:
@@ -80,11 +62,6 @@ class LinuxAdapter(IPlatformAdapter):
     #  @return 信号映射表
     def signalMap(self) -> SignalMapping:
         return {"interrupt": int(signal.SIGINT), "terminate": int(signal.SIGTERM)}
-
-    ## @brief 返回高精度单调时钟
-    #  @return 单调时钟秒值
-    def monotonicClock(self) -> float:
-        return time.monotonic()
 
     ## @brief 文件锁：麒麟 / Linux 用 fcntl.flock 实现非阻塞独占锁
     #  @param filePath 锁文件路径

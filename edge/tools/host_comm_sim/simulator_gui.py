@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import tkinter as tk
 from queue import Empty, Queue
-from time import strftime
+from time import monotonic, strftime
 from tkinter import messagebox, ttk
 
-from edge.lab.host_comm_sim.link_monitor import (
+from edge.tools.host_comm_sim.link_monitor import (
     DEFAULT_HOST,
     DEFAULT_PORT,
     EVENT_ERROR,
@@ -19,7 +19,8 @@ from edge.lab.host_comm_sim.link_monitor import (
     LinkEvent,
     LinkMonitor,
 )
-from edge.lab.host_comm_sim.protocol import (
+from edge.tools.host_comm_sim.protocol import (
+    ACK_ITEM_FIELDS,
     FRAME_TYPE_PERIODIC,
     FRAME_TYPE_RECOGNIZE_ACK,
     HOST_FRAME_MAX_BYTES,
@@ -55,11 +56,15 @@ DIR_RX: str = "上报 RX"
 MODE_LISTEN: str = "监听等待连入"
 ## @brief 模式：主动连接边缘机（对端须开服务端）
 MODE_CONNECT: str = "主动连接边缘机"
-
-## @brief 识别清单表格展示字段顺序
-ACK_COLUMN_ORDER: tuple[str, ...] = (
-    "position", "tool_id", "confidence", "alert_type", "detected_tool_id",
+## @brief 层号选择项：0=全柜，1~5=指定层
+LAYER_OPTIONS: tuple[str, ...] = (
+    "0 全柜", "1 第1层", "2 第2层", "3 第3层", "4 第4层", "5 第5层",
 )
+## @brief RXTX 时延滚动统计窗口大小（最近N次应答）
+RTT_WINDOW_SIZE: int = 50
+
+## @brief 识别清单表格展示字段顺序；与协议校验共用 protocol.ACK_ITEM_FIELDS 单一事实源
+ACK_COLUMN_ORDER: tuple[str, ...] = ACK_ITEM_FIELDS
 
 
 ## @brief 链路监控主界面
@@ -73,9 +78,14 @@ class SimulatorApp:
         self._requestSeq = 0
         self._autoJob: str | None = None
         self._autoFirstPending: bool = True
+        ## request_id -> 下发时刻(单调秒)，收到对应ack时算端到端RXTX时延
+        self._pendingReqTimes: dict[str, float] = {}
+        ## 最近N次RXTX端到端时延(毫秒)，用于周期滚动统计
+        self._rttSamples: list[float] = []
         self._buildWindow()
         self._buildConnectBar()
         self._buildRequestBar()
+        self._buildRttBar()
         self._buildRawFrameBar()
         self._buildWatchArea()
         self._buildLogArea()
@@ -137,6 +147,12 @@ class SimulatorApp:
         ttk.Label(bar, text="request_id：").pack(side=tk.LEFT)
         self._requestVar = tk.StringVar(value="req-0001")
         ttk.Entry(bar, textvariable=self._requestVar, width=20).pack(side=tk.LEFT, padx=(4, 10))
+        ttk.Label(bar, text="层号：").pack(side=tk.LEFT)
+        self._layerVar = tk.StringVar(value=LAYER_OPTIONS[0])
+        ttk.Combobox(
+            bar, textvariable=self._layerVar, values=list(LAYER_OPTIONS),
+            state="readonly", width=10,
+        ).pack(side=tk.LEFT, padx=(4, 10))
         self._sendBtn = ttk.Button(bar, text="发送识别请求", command=self._onSendReq)
         self._sendBtn.pack(side=tk.LEFT)
         self._autoVar = tk.BooleanVar(value=False)
@@ -153,6 +169,26 @@ class SimulatorApp:
         ttk.Label(bar, textvariable=self._reqStatusVar, foreground="#1a7f37").pack(
             side=tk.LEFT, padx=(16, 0),
         )
+
+    ## @brief RXTX 端到端时延显示栏：实时显示请求→应答的周期统计
+    #  @return 无
+    def _buildRttBar(self) -> None:
+        bar = ttk.LabelFrame(
+            self._root, text="RXTX 端到端时延（下发请求 → 收回清单）", padding=(12, 8),
+        )
+        bar.pack(fill=tk.X, padx=12, pady=(4, 4))
+        self._rttVar = tk.StringVar(value="等待第一次请求/应答配对…")
+        ttk.Label(
+            bar, textvariable=self._rttVar, foreground="#0b57d0",
+        ).pack(side=tk.LEFT)
+        ttk.Button(bar, text="清空统计", command=self._clearRtt).pack(side=tk.RIGHT)
+
+    ## @brief 清空 RXTX 时延统计
+    #  @return 无
+    def _clearRtt(self) -> None:
+        self._rttSamples.clear()
+        self._pendingReqTimes.clear()
+        self._rttVar.set("已清空统计，等待下一次请求/应答配对…")
 
     ## @brief 帧编辑栏：输入任意帧文本原样下发，用于伪造异常帧验证边缘机校验
     #  @return 无
@@ -369,10 +405,16 @@ class SimulatorApp:
             else:
                 self._reqStatusVar.set("周期发送跳过：request_id 为空")
             return
-        reqFrame = buildRecognizeReq(requestId)
+        layer = int(self._layerVar.get().split()[0])
+        reqFrame = buildRecognizeReq(requestId, layer=layer)
         if self._link.sendFrame(reqFrame):
-            self._reqStatusVar.set(f"已下发识别请求 {requestId}，等待边缘机回清单")
-            self._statusVar.set(f"识别请求已下发：{requestId}")
+            ## 记下下发时刻，收到同 request_id 的应答时算端到端 RXTX 时延
+            self._pendingReqTimes[requestId] = monotonic()
+            layerText = LAYER_OPTIONS[layer] if 0 <= layer < len(LAYER_OPTIONS) else str(layer)
+            self._reqStatusVar.set(
+                f"已下发识别请求 {requestId}（{layerText}），等待边缘机回清单",
+            )
+            self._statusVar.set(f"识别请求已下发：{requestId}（{layerText}）")
             self._nextRequestId()
 
     ## @brief 发送编辑框里的原始帧文本；非法内容也原样发出，交由边缘机校验
@@ -454,6 +496,8 @@ class SimulatorApp:
             self._linkVar.set("链路：已断开")
             self._linkLabel.configure(foreground="#c5221f")
             self._reqStatusVar.set("链路已断开")
+            ## 断链时未配对的请求不会再来应答，清空避免时刻表累积
+            self._pendingReqTimes.clear()
             self._autoFirstPending = True
             if self._autoVar.get():
                 self._scheduleAutoSend()
@@ -533,6 +577,28 @@ class SimulatorApp:
             f"边缘机已回清单 {len(itemList)} 条（request_id={requestId}，原样显示）",
         )
         self._statusVar.set("收到边缘机回的识别清单（原样全量显示）")
+        self._recordRtt(requestId)
+
+    ## @brief 按 request_id 配对本请求的下发时刻，记录并刷新 RXTX 端到端时延周期统计
+    #  @param requestId 应答帧里的请求标识
+    #  @return 无
+    def _recordRtt(self, requestId: str) -> None:
+        sentAt = self._pendingReqTimes.pop(requestId, None)
+        if sentAt is None:
+            return
+        rttMs = (monotonic() - sentAt) * MILLISECONDS_PER_SECOND
+        self._rttSamples.append(rttMs)
+        if len(self._rttSamples) > RTT_WINDOW_SIZE:
+            self._rttSamples.pop(0)
+        ordered = sorted(self._rttSamples)
+        n = len(ordered)
+        avg = sum(ordered) / n
+        p50 = ordered[int(round(0.50 * (n - 1)))]
+        p90 = ordered[int(round(0.90 * (n - 1)))]
+        self._rttVar.set(
+            f"最近一次 {rttMs:.0f} ms ｜ 周期(最近{n}次) 均值 {avg:.0f} / "
+            f"p50 {p50:.0f} / p90 {p90:.0f} / 最小 {ordered[0]:.0f} / 最大 {ordered[-1]:.0f} ms",
+        )
 
     ## @brief 把原始帧完整写入文本框，不做任何截断或折叠
     #  @param widget 文本框
