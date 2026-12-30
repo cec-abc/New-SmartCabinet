@@ -1,6 +1,14 @@
 """色环识别改造 e3 阶段标定软件：只读配置、实时取帧、框选 ROI、采样 HSV、自检并导出两张 XML。"""
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
+## 直接双击/直接运行本文件时 sys.path 不含项目根；补入后 edge.* 绝对导入才能解析
+_PROJECT_ROOT = str(Path(__file__).resolve().parents[3])
+if _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
+
 import configparser
 import math
 import os

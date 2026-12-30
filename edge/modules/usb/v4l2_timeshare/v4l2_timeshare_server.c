@@ -186,8 +186,10 @@ int main(int argc, char** argv) {
         int i = idxList[k];
         if (i > g_maxIdx) g_maxIdx = i;
         if (!g_cams[i].fd && camOpen(&g_cams[i], i) != 0) {
-            fprintf(stderr, "BUILD_FAIL %d\n", i);
-            return 2;
+            /* 单路设备掉线/未接入时跳过它，不拖垮同域其它相机；
+             * 取帧循环见到未打开的索引会返回 ERR bad_idx，上层按该路掉线降级 */
+            fprintf(stderr, "BUILD_SKIP %d\n", i);
+            continue;
         }
     }
     fprintf(stderr, "READY n=%d max=%d %dx%d build=%lldms\n",

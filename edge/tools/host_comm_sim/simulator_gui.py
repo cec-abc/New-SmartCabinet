@@ -1,6 +1,14 @@
 """图形化链路监控：连接真实边缘计算机，原样显示它上报的周期帧与识别清单。"""
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
+## 直接双击/直接运行本文件时 sys.path 不含项目根；补入后 edge.* 绝对导入才能解析
+_PROJECT_ROOT = str(Path(__file__).resolve().parents[3])
+if _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
+
 import tkinter as tk
 from queue import Empty, Queue
 from time import monotonic, strftime
